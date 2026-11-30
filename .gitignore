@@ -1,0 +1,12 @@
+/build/
+/data/
+/demo-data/
+*.class
+*.tmp
+.writer.lock
+.env
+.env.*
+.idea/
+*.iml
+.vscode/
+.DS_Store
