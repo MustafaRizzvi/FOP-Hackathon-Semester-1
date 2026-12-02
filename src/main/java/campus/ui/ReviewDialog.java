@@ -4,10 +4,12 @@ import static campus.model.Money.rm;
 import static campus.ui.Style.*;
 
 import campus.ai.Draft;
+import campus.io.StorageException;
 import campus.model.*;
 import campus.service.*;
 import java.awt.*;
 import java.time.*;
+import java.util.concurrent.ExecutionException;
 import javax.swing.*;
 import javax.swing.event.*;
 
@@ -17,14 +19,23 @@ final class ReviewDialog extends JDialog {
   private final JTextField amount, date, description;
   private final JComboBox<Category> category = new JComboBox<>(Category.values());
   private final JCheckBox claim = new JCheckBox();
-  private final JButton confirm;
+  private final JTextArea saveStatus = note("");
+  private final JButton confirm, dismiss;
+  private boolean claimEligible;
   private boolean saved;
 
   ReviewDialog(Desk desk, Draft draft, Expense base, Review token, String title, String notice) {
     super(desk, title, true);
     this.desk = desk;
     this.token = token;
-    setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+    setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+    addWindowListener(
+        new java.awt.event.WindowAdapter() {
+          @Override
+          public void windowClosing(java.awt.event.WindowEvent e) {
+            if (confirm.isEnabled()) dispose();
+          }
+        });
     JPanel body = column();
     body.setBorder(BorderFactory.createEmptyBorder(22, 24, 20, 24));
     Style.add(body, heading(title));
@@ -71,21 +82,29 @@ final class ReviewDialog extends JDialog {
             });
     category.addActionListener(e -> refreshClaim());
     confirm = button("Confirm", true, this::save);
-    Style.add(body, row(confirm, button("Cancel", false, this::dispose)));
+    dismiss = button("Cancel", false, this::dispose);
+    Style.add(body, row(confirm, dismiss));
+    gap(body, 8);
+    saveStatus.setColumns(42);
+    saveStatus.setRows(2);
+    saveStatus.getAccessibleContext().setAccessibleName("Save status");
+    Style.add(body, saveStatus);
     setContentPane(body);
-    setMinimumSize(new Dimension(470, 380));
+    setMinimumSize(new Dimension(470, 420));
     pack();
     setLocationRelativeTo(desk);
   }
 
   private void refreshClaim() {
     claim.setSelected(false);
+    claimEligible = false;
     claim.setEnabled(false);
     claim.setText("Use a planned lunch on the expense date");
     try {
       LocalDate d = LocalDate.parse(date.getText().strip());
       if (category.getSelectedItem() == Category.FOOD
           && BudgetService.vacant(desk.service.data(), d, token.id())) {
+        claimEligible = true;
         claim.setEnabled(true);
         claim.setText("Use " + Style.date(d) + " planned lunch");
       }
@@ -94,38 +113,104 @@ final class ReviewDialog extends JDialog {
   }
 
   private void save() {
+    setFormEnabled(false);
+    saveStatus.setForeground(MUTED);
+    saveStatus.setText("Saving receipt…");
+    saveAttempt();
+  }
+
+  private void saveAttempt() {
     var before = desk.service.budget();
-    confirm.setEnabled(false);
-    Expense[] receipt = new Expense[1];
-    boolean ok =
-        desk.attempt(
-            this,
-            () ->
-                receipt[0] =
-                    desk.service.confirm(
-                        token,
-                        amount.getText(),
-                        date.getText(),
-                        (Category) category.getSelectedItem(),
-                        description.getText(),
-                        claim.isSelected()),
-            s ->
-                switch (s) {
-                  case "Amount" -> amount;
-                  case "Date" -> date;
-                  case "Category" -> category;
-                  case "Description" -> description;
-                  case "Planned lunch" -> claim;
-                  default -> confirm;
-                });
-    if (!ok) {
-      confirm.setEnabled(true);
-      return;
-    }
-    saved = true;
-    dispose();
+    String amountValue = amount.getText();
+    String dateValue = date.getText();
+    String descriptionValue = description.getText();
+    Category categoryValue = (Category) category.getSelectedItem();
+    boolean claimValue = claim.isSelected();
+    new SwingWorker<Expense, Void>() {
+      protected Expense doInBackground() throws Exception {
+        return desk.service.confirm(
+            token, amountValue, dateValue, categoryValue, descriptionValue, claimValue);
+      }
+
+      protected void done() {
+        try {
+          Expense receipt = get();
+          saved = true;
+          dispose();
+          showReceipt(receipt, before);
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
+          showSaveError("The save was interrupted. You can try again.");
+        } catch (ExecutionException ex) {
+          Throwable cause = ex.getCause();
+          if (cause instanceof ValidationException validation) {
+            JOptionPane.showMessageDialog(
+                ReviewDialog.this,
+                validation.getMessage(),
+                validation.field,
+                JOptionPane.WARNING_MESSAGE);
+            showSaveError("Please correct the highlighted field.");
+            Style.mark(fieldFor(validation.field));
+          } else if (cause instanceof StorageException storage) {
+            saveStatus.setForeground(BAD);
+            saveStatus.setText("Storage error · " + storage.getMessage());
+            if (JOptionPane.showOptionDialog(
+                    ReviewDialog.this,
+                    storage.getMessage(),
+                    "Storage error",
+                    JOptionPane.DEFAULT_OPTION,
+                    JOptionPane.ERROR_MESSAGE,
+                    null,
+                    new String[] {"Retry", "Cancel"},
+                    "Retry")
+                == 0) {
+              saveStatus.setForeground(MUTED);
+              saveStatus.setText("Retrying save…");
+              saveAttempt();
+            } else {
+              setFormEnabled(true);
+            }
+          } else {
+            String message =
+                cause == null || cause.getMessage() == null
+                    ? "The receipt could not be saved."
+                    : "The receipt could not be saved. " + cause.getMessage();
+            showSaveError(message);
+          }
+        }
+      }
+    }.execute();
+  }
+
+  private JComponent fieldFor(String field) {
+    return switch (field) {
+      case "Amount" -> amount;
+      case "Date" -> date;
+      case "Category" -> category;
+      case "Description" -> description;
+      case "Planned lunch" -> claim;
+      default -> confirm;
+    };
+  }
+
+  private void setFormEnabled(boolean enabled) {
+    amount.setEnabled(enabled);
+    date.setEnabled(enabled);
+    description.setEnabled(enabled);
+    category.setEnabled(enabled);
+    claim.setEnabled(enabled && claimEligible);
+    confirm.setEnabled(enabled);
+    dismiss.setEnabled(enabled);
+  }
+
+  private void showSaveError(String message) {
+    saveStatus.setForeground(BAD);
+    saveStatus.setText(message);
+    setFormEnabled(true);
+  }
+
+  private void showReceipt(Expense e, BudgetService.Budget before) {
     var after = desk.service.budget();
-    Expense e = receipt[0];
     var suggestions = MealFinder.find(desk.service.data(), after, desk.departure);
     String diff = "";
     if (e.revision == 1 && e.plannedLunchDate().isPresent() && e.date.equals(before.next())) {

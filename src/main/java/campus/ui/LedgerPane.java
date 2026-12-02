@@ -22,17 +22,23 @@ final class LedgerPane extends JPanel {
     active = new Expense[d.revisionCount()];
     setOpaque(false);
     setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
-    JPanel totals = grid(3, 10);
-    totals.add(metric("Monthly actual", rm(b.actual())));
+    JPanel totals = grid(2, 10);
     totals.add(metric("Original food target", rm(b.target())));
-    totals.add(metric("Target less food spent", rm(b.target() - b.food())));
+    totals.add(metric("Food actual", rm(b.food())));
+    totals.add(metric("Signed variance", signed(b.target() - b.food())));
+    totals.add(metric("Monthly actual", rm(b.actual())));
     Style.add(this, totals);
     gap(this, 10);
     Style.add(
         this,
-        label("Allowance less actual spending   " + rm(d.plan.allowance - b.actual()), 15, INK));
+        label(
+            "Allowance less actual spending   " + signed(d.plan.allowance - b.actual()),
+            15,
+            INK));
     gap(this, 18);
-    JPanel categories = grid(4, 8);
+    Style.add(this, label("Choose a category total to inspect its receipts.", 14, MUTED));
+    gap(this, 6);
+    JPanel categories = grid(2, 8);
     for (Category c : Category.values())
       categories.add(button(pretty(c.name()) + "   " + rm(b.total(c)), false, () -> show(c)));
     Style.add(this, categories);
@@ -159,5 +165,9 @@ final class LedgerPane extends JPanel {
     }
     entries.revalidate();
     entries.repaint();
+  }
+
+  private static String signed(long amount) {
+    return (amount < 0 ? "− " : "+ ") + rm(Math.abs(amount));
   }
 }

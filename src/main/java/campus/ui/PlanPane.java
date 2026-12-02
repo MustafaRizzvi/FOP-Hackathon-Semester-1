@@ -18,11 +18,12 @@ final class PlanPane extends JPanel {
       rent = input(""),
       commute = input("0.00"),
       minutes = input("");
+  private final JLabel commuteCaption = label("", 13, MUTED);
   private final JComboBox<Plan.Mode> mode = new JComboBox<>(Plan.Mode.values());
   private final JCheckBox[] foods = choices("Any", "Rice", "Wrap", "Fruit", "Noodles"),
       tags = choices("Any", "Vegetarian", "Omnivore");
   private final JToggleButton[] dates = new JToggleButton[32];
-  private final JLabel preview = label("", 15, INK);
+  private final JTextArea preview = note("");
   private final JPanel calendar = card();
   private final JLabel selectedDates = label("", 14, PINE);
 
@@ -57,7 +58,8 @@ final class PlanPane extends JPanel {
     Style.add(left, field("Commute mode", mode));
     gap(left, 12);
     JPanel travel = grid(2, 10);
-    travel.add(field("Monthly commute (RM)", commute));
+    JPanel commuteInput = buildCommuteInput();
+    travel.add(commuteInput);
     travel.add(field("One-way minutes", minutes));
     Style.add(left, travel);
     gap(left, 10);
@@ -84,8 +86,10 @@ final class PlanPane extends JPanel {
         e -> {
           Plan.Mode m = (Plan.Mode) mode.getSelectedItem();
           commute.setText(m == Plan.Mode.WALK || m == Plan.Mode.CYCLE ? "0.00" : "");
+          updateCommuteDescription();
           update();
         });
+    updateCommuteDescription();
     DocumentListener listener =
         new DocumentListener() {
           public void changedUpdate(DocumentEvent e) {
@@ -103,6 +107,29 @@ final class PlanPane extends JPanel {
     for (JTextField t : new JTextField[] {allowance, rent, commute, minutes})
       t.getDocument().addDocumentListener(listener);
     update();
+  }
+
+  private JPanel buildCommuteInput() {
+    JPanel wrapper = panel(new BorderLayout(0, 5));
+    commuteCaption.setLabelFor(commute);
+    wrapper.add(commuteCaption, BorderLayout.NORTH);
+    wrapper.add(commute);
+    return wrapper;
+  }
+
+  private void updateCommuteDescription() {
+    Plan.Mode selectedMode = (Plan.Mode) mode.getSelectedItem();
+    String description =
+        switch (selectedMode) {
+          case BUS -> "Monthly bus pass / fares (RM)";
+          case RAIL -> "Monthly rail pass / fares (RM)";
+          case CAR -> "Monthly car commute cost (RM)";
+          case CYCLE -> "Monthly cycle cost (RM)";
+          case WALK -> "Monthly walk cost (RM)";
+        };
+    commuteCaption.setText(description);
+    commuteCaption.getAccessibleContext().setAccessibleName(description);
+    commute.getAccessibleContext().setAccessibleName(description);
   }
 
   private static JCheckBox[] choices(String... names) {
@@ -151,9 +178,13 @@ final class PlanPane extends JPanel {
     Style.add(calendar, instruction);
     gap(calendar, 12);
     JPanel g = grid(7, 3);
-    for (String d : new String[] {"M", "T", "W", "T", "F", "S", "S"}) {
-      JLabel h = label(d, 13, MUTED);
+    String[] initials = {"M", "T", "W", "T", "F", "S", "S"};
+    String[] weekdays = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+    for (int i = 0; i < initials.length; i++) {
+      JLabel h = label(initials[i], 13, MUTED);
       h.setHorizontalAlignment(SwingConstants.CENTER);
+      h.setToolTipText(weekdays[i]);
+      h.getAccessibleContext().setAccessibleName(weekdays[i]);
       g.add(h);
     }
     for (int i = 1; i < month.atDay(1).getDayOfWeek().getValue(); i++) g.add(new JLabel());
@@ -228,23 +259,52 @@ final class PlanPane extends JPanel {
   }
 
   private void update() {
-    int count = 0;
-    for (JToggleButton date : dates) if (date != null && date.isSelected()) count++;
-    selectedDates.setText(
-        count == 0
-            ? "No lunches planned."
-            : count + " campus lunch" + (count == 1 ? "" : "es") + " selected");
     try {
       Plan p = collect();
       var b = BudgetService.calculate(new MonthData(p), today);
+      selectedDates.setText(
+          p.slotCount == 0
+              ? "No lunches planned."
+              : p.slotCount + " campus lunch" + (p.slotCount == 1 ? "" : "es") + " selected");
+      StringBuilder dateList = new StringBuilder();
+      for (int i = 0; i < p.slotCount; i++) {
+        if (i > 0) dateList.append(", ");
+        dateList.append(date(p.slot(i)));
+      }
+      long beforeFood = p.allowance - p.rent - p.commute;
       preview.setText(
-          rm(b.target())
-              + " for food    /    "
-              + (b.remaining() == 0
+          lines(
+              rm(p.allowance)
+                  + " allowance − "
+                  + rm(p.rent)
+                  + " rent − "
+                  + rm(p.commute)
+                  + " commute = "
+                  + rm(beforeFood)
+                  + " before food",
+              "Original food target   "
+                  + rm(b.target())
+                  + "     Commitment shortfall   "
+                  + rm(b.shortfall()),
+              b.remaining() == 0
                   ? "No lunches planned."
-                  : b.remaining() + " lunches    /    " + rm(b.cap()) + " per lunch"));
+                  : b.remaining()
+                      + " lunches · "
+                      + dateList
+                      + " · "
+                      + rm(b.cap())
+                      + " per campus day; "
+                      + b.remainder()
+                      + " sen held.",
+              pretty(p.tags.replace(",", ", "))
+                  + " · "
+                  + pretty(p.categories.replace(",", ", "))
+                  + " · "
+                  + p.minutes
+                  + " minutes one way"));
     } catch (ValidationException ex) {
-      preview.setText("Complete the plan to preview your lunch budget.");
+      selectedDates.setText("Plan preview updates as you enter valid values.");
+      preview.setText(ex.field + " · " + ex.getMessage());
     }
   }
 

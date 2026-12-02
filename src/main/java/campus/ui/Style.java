@@ -65,6 +65,8 @@ final class Style {
     UIManager.put("ComboBox.background", WHITE);
     UIManager.put("ComboBox.selectionBackground", PINE);
     UIManager.put("ComboBox.selectionForeground", WHITE);
+    UIManager.put("Button.focus", PINE);
+    UIManager.put("ToggleButton.focus", PINE);
   }
 
   static JPanel panel(LayoutManager layout) {
@@ -83,7 +85,10 @@ final class Style {
     JPanel p = column();
     p.setOpaque(true);
     p.setBackground(WHITE);
-    p.setBorder(new CompoundBorder(new LineBorder(RULE), new EmptyBorder(16, 18, 16, 18)));
+    p.setBorder(
+        new CompoundBorder(
+            new LineBorder(RULE),
+            new EmptyBorder(18, 20, 18, 20)));
     return p;
   }
 
@@ -112,8 +117,8 @@ final class Style {
   }
 
   static JLabel heading(String title) {
-    JLabel l = label(title, 21, INK);
-    l.setFont(serif(22));
+    JLabel l = label(title, 26, INK);
+    l.setFont(serif(30));
     return l;
   }
 
@@ -132,9 +137,9 @@ final class Style {
 
   static JTextField input(String value) {
     JTextField t = new JTextField(value, 10);
-    t.setFont(sans(15, Font.PLAIN));
+    t.setFont(sans(16, Font.PLAIN));
     t.setForeground(INK);
-    t.setBorder(new CompoundBorder(new LineBorder(RULE), new EmptyBorder(6, 9, 6, 9)));
+    t.setBorder(new CompoundBorder(new LineBorder(RULE), new EmptyBorder(10, 12, 10, 12)));
     return t;
   }
 
@@ -157,8 +162,9 @@ final class Style {
     b.setBackground(primary ? PINE : WHITE);
     b.setForeground(primary ? WHITE : INK);
     b.setBorder(
-        new CompoundBorder(new LineBorder(primary ? PINE : RULE), new EmptyBorder(8, 14, 8, 14)));
+        new CompoundBorder(new LineBorder(primary ? PINE : RULE), new EmptyBorder(10, 18, 10, 18)));
     b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    b.setToolTipText(title);
     b.addActionListener(e -> action.run());
     return b;
   }

@@ -7,6 +7,7 @@ import campus.io.*;
 import campus.model.*;
 import campus.service.*;
 import java.awt.*;
+import java.awt.event.*;
 import java.time.*;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -18,7 +19,9 @@ public final class Desk extends JFrame {
   private final JPanel page = panel(new BorderLayout());
   private final JPanel rail = column();
   private final JButton[] nav = new JButton[4];
-  private final String[] names = {"Monthly plan", "Lunch finder", "Expense chat", "Month ledger"};
+  private final String[] names = {
+    "Monthly Plan", "Lunch Finder", "Expense Chat", "Month Ledger"
+  };
   private final JLabel monthLabel = label("", 14, Color.WHITE);
   private final JLabel dayLabel = label("", 12, new Color(200, 213, 204));
   LocalTime departure = LocalTime.of(11, 25);
@@ -38,7 +41,7 @@ public final class Desk extends JFrame {
     rail.setOpaque(true);
     rail.setBackground(RAIL);
     rail.setBorder(new EmptyBorder(30, 17, 22, 17));
-    rail.setPreferredSize(new Dimension(190, 500));
+    rail.setPreferredSize(new Dimension(240, 500));
     JLabel brand = label("Lunch Ledger", 24, WHITE);
     brand.setFont(serif(27));
     Style.add(rail, brand);
@@ -48,8 +51,23 @@ public final class Desk extends JFrame {
       final int index = i;
       nav[i] = button(names[i], false, () -> showPage(index));
       nav[i].setHorizontalAlignment(SwingConstants.LEFT);
-      nav[i].setMaximumSize(new Dimension(180, 42));
+      nav[i].setMaximumSize(new Dimension(220, 42));
       nav[i].setBorder(new EmptyBorder(9, 12, 9, 12));
+      nav[i]
+          .getAccessibleContext()
+          .setAccessibleDescription("Open " + names[i] + " with Alt+" + (i + 1));
+      KeyStroke shortcut = KeyStroke.getKeyStroke(KeyEvent.VK_1 + i, InputEvent.ALT_DOWN_MASK);
+      getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(shortcut, "screen" + i);
+      getRootPane()
+          .getActionMap()
+          .put(
+              "screen" + i,
+              new AbstractAction() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                  if (nav[index].isEnabled()) showPage(index);
+                }
+              });
       Style.add(rail, nav[i]);
       gap(rail, 4);
     }

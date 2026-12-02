@@ -52,18 +52,15 @@ final class FinderPane extends JPanel {
     Style.add(this, actions);
     gap(this, 12);
     var result = MealFinder.find(d, b, desk.departure);
-    if (b.next() == null) {
-      Style.add(this, heading("No lunches planned."));
-      return;
-    }
     JPanel slot = card();
-    Style.add(slot, heading(date(b.next())));
+    Style.add(slot, heading(b.next() == null ? "No lunches planned." : date(b.next())));
     gap(slot, 6);
     String[] raw = new String[24 * 12];
     for (int i = 0; i < raw.length; i++) raw[i] = LocalTime.of(i / 12, (i % 12) * 5).toString();
     JComboBox<String> time = new JComboBox<>(raw);
     time.setEditable(true);
     time.setSelectedItem(desk.departure.toString());
+    time.getAccessibleContext().setAccessibleName("Planned lunch departure time");
     JButton apply =
         button(
             "Apply",
@@ -81,19 +78,17 @@ final class FinderPane extends JPanel {
             });
     JLabel dep = label("Depart", 14, MUTED);
     dep.setLabelFor(time);
+    String arrivalText =
+        result.arrival() == null
+            ? "Arrival unavailable without a planned lunch date."
+            : "Arrive  "
+                + date(result.arrival().toLocalDate())
+                + "  "
+                + result.arrival().toLocalTime();
+    apply.setEnabled(b.next() != null);
     Style.add(
         slot,
-        row(
-            dep,
-            time,
-            apply,
-            label(
-                "Arrive  "
-                    + date(result.arrival().toLocalDate())
-                    + "  "
-                    + result.arrival().toLocalTime(),
-                14,
-                INK)));
+        row(dep, time, apply, label(arrivalText, 14, INK)));
     Style.add(
         slot,
         label(

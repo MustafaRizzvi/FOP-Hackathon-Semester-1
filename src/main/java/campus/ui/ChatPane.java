@@ -12,7 +12,7 @@ import javax.swing.*;
 final class ChatPane extends JPanel {
   private final Desk desk;
   private final JTextArea input = new JTextArea(3, 40), status = note("");
-  private final JLabel prompt = heading("Describe a purchase");
+  private final JLabel prompt = heading("AI Expense Assistant");
   private final JButton interpret, manual, cancel;
   private ChatInterpreter.Split pending;
   private SwingWorker<ChatInterpreter.Reply, Void> worker;
@@ -36,16 +36,21 @@ final class ChatPane extends JPanel {
     Style.add(paper, input);
     gap(paper, 8);
     interpret = button("Interpret message", true, this::send);
-    manual = button("Enter manually", false, () -> manual(null));
+    manual =
+        button(
+            "Enter manually",
+            false,
+            () -> manual("Complete the review manually. No new AI request will be sent."));
     cancel = button("Cancel draft", false, this::reset);
     Style.add(paper, row(interpret, manual, cancel));
     gap(paper, 9);
     status.setColumns(48);
+    status.getAccessibleContext().setAccessibleName("Expense chat status");
     Style.add(paper, status);
     Style.add(this, paper);
     gap(this, 14);
     JPanel examples = card();
-    Style.add(examples, heading("Example messages"));
+    Style.add(examples, heading("Quick Start Examples"));
     gap(examples, 9);
     for (String example :
         new String[] {
@@ -77,8 +82,9 @@ final class ChatPane extends JPanel {
     pending = null;
     input.setText("");
     input.setEnabled(true);
-    prompt.setText("Describe a purchase");
-    status.setText("Review the date, category and amount before saving.");
+    prompt.setText("AI Expense Assistant");
+    status.setText(
+        "Examples: 'I spent RM 8.50 on lunch at the canteen' or 'I paid RM 300 for rent'.");
     interpret.setEnabled(true);
     manual.setEnabled(true);
     cancel.setEnabled(false);
@@ -87,7 +93,7 @@ final class ChatPane extends JPanel {
   private void send() {
     String message = input.getText().strip();
     if (message.isEmpty()) {
-      status.setText("Enter a purchase or choose Enter manually.");
+      status.setText("Example: I spent RM 8.50 on lunch at the canteen.");
       input.requestFocusInWindow();
       return;
     }
@@ -97,7 +103,7 @@ final class ChatPane extends JPanel {
     manual.setEnabled(false);
     cancel.setEnabled(true);
     input.setEnabled(false);
-    status.setText("Reading expense details…");
+    status.setText("Analyzing purchase and preparing a review draft...");
     worker =
         new SwingWorker<>() {
           protected ChatInterpreter.Reply doInBackground() throws Exception {
@@ -115,7 +121,11 @@ final class ChatPane extends JPanel {
               if (reply.split() != null) {
                 pending = reply.split();
                 prompt.setText("Split this purchase");
-                status.setText(pending.question() + "   Total " + Money.rm(pending.total()));
+                status.setText(
+                  "Please clarify: "
+                    + pending.question()
+                    + " Total "
+                    + Money.rm(pending.total()));
                 input.setText("");
                 input.requestFocusInWindow();
                 return;
@@ -125,7 +135,12 @@ final class ChatPane extends JPanel {
               Thread.currentThread().interrupt();
               reset();
             } catch (ExecutionException ex) {
-              manual("Could not interpret the message. " + ex.getCause().getMessage());
+              Throwable cause = ex.getCause();
+              manual(
+                  "AI could not interpret this message. "
+                      + (cause == null || cause.getMessage() == null
+                          ? "You can enter the details manually."
+                          : cause.getMessage()));
             }
           }
         };
