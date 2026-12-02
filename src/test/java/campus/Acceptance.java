@@ -100,7 +100,7 @@ public final class Acceptance {
           "cancelled token");
       Review token = s.review(null);
       Expense lunch =
-          s.confirm(token, "8.50", FIRST.toString(), Category.FOOD, "Canteen | 100%7C\nrice", true);
+          s.confirm(token, "8.50", FIRST.toString(), Category.FOOD,  "Canteen | 100%7C\r\nrice", true);
       check(
           lunch.id.equals("T003")
               && s.budget().balance() == 2350
@@ -113,9 +113,9 @@ public final class Acceptance {
           () -> s.confirm(token, "8.50", FIRST.toString(), Category.FOOD, "Repeat", true),
           "repeat token");
       rejects(
-          ValidationException.class,
-          () -> add(s, Category.FOOD, "1", true, "Duplicate"),
-          "duplicate slot");
+    ValidationException.class,
+    () -> add(s, Category.FOOD, "1", true, "Duplicate"),
+    "duplicate slot");
       Review stale = s.review(lunch);
       s.confirm(s.review(lunch), "8.20", FIRST.toString(), Category.FOOD, lunch.description, true);
       rejects(
@@ -131,7 +131,7 @@ public final class Acceptance {
       LedgerService s = new LedgerService(clock(1), st);
       check(
           s.data().revisionCount() == 4
-              && s.data().latest("T003").description.equals("Canteen | 100%7C\nrice")
+              && s.data().latest("T003").description.equals("Canteen | 100%7C\r\nrice")
               && s.budget().cap() == 793,
           "reload and escaping");
       int[] days = {8, 15, 22}, caps = {795, 800, 0};
@@ -165,6 +165,24 @@ public final class Acceptance {
         rejects(StorageException.class, () -> st.load(MONTH), "corrupt snapshot");
         check(bad.equals(Files.readString(file)), "corrupt file preserved");
       }
+       String itemRow = java.util.Arrays.stream(snapshot.split("\\R"))
+    .filter(row -> row.startsWith("ITEM|"))
+    .findFirst()
+    .orElseThrow();
+
+String itemAfterTx = snapshot + itemRow + "\n";
+Files.writeString(file, itemAfterTx);
+
+rejects(StorageException.class, () -> st.load(MONTH), "ITEM after TX rejected");
+check(itemAfterTx.equals(Files.readString(file)), "ITEM ordering file preserved");
+
+String unknownRow = snapshot + "BOGUS|invalid\n";
+Files.writeString(file, unknownRow);
+
+rejects(StorageException.class, () -> st.load(MONTH), "unknown row rejected");
+check(unknownRow.equals(Files.readString(file)), "unknown row file preserved");
+
+Files.writeString(file, snapshot);
     }
   }
 
@@ -221,21 +239,36 @@ public final class Acceptance {
           ValidationException.class,
           () -> s.confirm(split, "9", FIRST.toString(), Category.FOOD, "edited split", false),
           "agreed split");
-      Path file = dir.resolve("2026-12.txt"), backup = dir.resolve("backup");
-      Files.move(file, backup);
-      Files.createDirectory(file);
-      Review retry = s.review(null);
-      int n = s.data().revisionCount();
-      rejects(
-          StorageException.class,
-          () -> s.confirm(retry, "1", FIRST.toString(), Category.OTHER, "retry", false),
-          "failed move");
-      check(s.data().revisionCount() == n, "memory unchanged on failure");
-      Files.delete(file);
-      Files.move(backup, file);
-      s.confirm(retry, "1", FIRST.toString(), Category.OTHER, "retry", false);
-      check(s.data().revisionCount() == n + 1, "retry once");
-    }
+      Path file = dir.resolve("2026-12.txt");
+Path backup = dir.resolve("backup");
+
+String previousSnapshot = Files.readString(file);
+Files.move(file, backup);
+Files.createDirectory(file);
+
+Review retry = s.review(null);
+int n = s.data().revisionCount();
+
+rejects(
+    StorageException.class,
+    () -> s.confirm(retry, "1", FIRST.toString(), Category.OTHER, "retry", false),
+    "failed move"
+);
+
+check(s.data().revisionCount() == n, "memory unchanged on failure");
+
+check(
+    Files.readString(backup).equals(previousSnapshot),
+    "previous snapshot preserved after failure"
+);
+
+Files.delete(file);
+Files.move(backup, file);
+
+s.confirm(retry, "1", FIRST.toString(), Category.OTHER, "retry", false);
+
+check(s.data().revisionCount() == n + 1, "retry once");
+   }
     try (Store st = new Store(dir.resolve("empty"))) {
       LedgerService s = new LedgerService(clock(1), st);
       s.savePlan(

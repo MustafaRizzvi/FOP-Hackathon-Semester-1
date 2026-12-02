@@ -156,6 +156,7 @@ public final class Store implements AutoCloseable {
       String[] raw = slots.isEmpty() ? new String[0] : slots.split(",", -1);
       LocalDate[] dates = new LocalDate[raw.length];
       for (int i = 0; i < raw.length; i++) dates[i] = LocalDate.parse(raw[i]);
+ 
       MonthData d =
           new MonthData(
               new Plan(
@@ -170,11 +171,19 @@ public final class Store implements AutoCloseable {
                   dates,
                   dates.length,
                   p[9].equals("1")));
-      String line;
-      while ((line = in.readLine()) != null) {
-        if (line.startsWith("ITEM|")) readItem(d, fields(line, "ITEM", 10));
-        else readExpense(d, fields(line, "TX", 8));
-      }
+  
+String line;
+boolean readingTransactions = false;
+while ((line = in.readLine()) != null) {
+    if (line.startsWith("ITEM|")) {
+        require(!readingTransactions, "ITEM row appears after TX rows");
+        readItem(d, fields(line, "ITEM", 10));
+    } else if (line.startsWith("TX|")) {       readingTransactions = true;
+        readExpense(d, fields(line, "TX", 8));
+    } else {
+        throw new IllegalArgumentException("Unknown snapshot row: " + line);
+    }
+}
       for (MealItem fixture : MealItem.fixtures()) {
         boolean found = false;
         for (int i = 0; i < d.itemCount(); i++) if (d.item(i).equals(fixture)) found = true;
