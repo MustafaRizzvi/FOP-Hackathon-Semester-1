@@ -6,6 +6,10 @@ import campus.ai.*;
 import campus.io.*;
 import campus.model.*;
 import campus.service.*;
+import campus.ui.Style.Btn;
+import campus.ui.Style.Col;
+import campus.ui.Style.Kind;
+
 import java.awt.*;
 import java.time.*;
 import java.util.concurrent.ExecutionException;
@@ -164,8 +168,8 @@ public final class Desk extends JFrame {
     host.repaint();
   }
 
-  void budgetDetails() {
-    Dialogs.budgetDetails(this);
+    void budgetDetails() {
+      Details.show(this);   
   }
 
   // ---------------------------------------------------------------- saving
