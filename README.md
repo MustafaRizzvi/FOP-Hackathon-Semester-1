@@ -95,6 +95,13 @@ The file contains the original plan, selected slots, catalogue and all receipt r
 
 Swing calls Java services directly in the same process. The Plan screen previews `BudgetService.calculate`. The finder calls `MealFinder.find` with the resulting cap and arrival time. Expense chat calls `ChatInterpreter` in a background worker. Its draft enters the same review dialog used for corrections. Only `LedgerService.confirm` can turn a review into a receipt, and it publishes the new state after the snapshot write succeeds.
 
+## Account backend integration
+
+- Swing opens `Accounts` with a dedicated account directory and the app clock. Use `startup()` for routing, `current()` for the active session and `register()` or `signIn()` to authenticate. After `logout()` succeeds, cancel workers and dispose of personal views before routing again. Close `Accounts` on application exit to release the locks and preserve sign-in across restarts.
+- Onboarding uses `nextStep()`, `answer(step)` and the corresponding `save…()` methods. Back can edit earlier answers. Call `previewFirstPlan()` for Review and `confirmFirstPlan()` only on confirmation. On the dashboard, `needsPlan()` signals when to offer `previewMonthlyPlan()` and `saveMonthlyPlan()`.
+- Use `profile()`, `updateDefaults()` and `updatePreferences()` for Profile. Use `findMeals()` for live dietary preferences. Use `ledger()` for the current month and reacquire it after rollover or sign-in.
+- Use `interpret()` and `reviewDraft()` for session-bound expense drafts. The ledger still requires confirmation before writing a receipt. Use `statement(month)` as the shared input for downloads and email. It includes the locked plan and one latest revision per receipt. Account startup in `Main`, the PDF renderer and email delivery are team integration work.
+
 ## Requirement evidence
 
 | Requirement | Implementation and evidence |
