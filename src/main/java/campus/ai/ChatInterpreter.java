@@ -107,6 +107,7 @@ public final class ChatInterpreter {
   private static final int MAX_MESSAGE = 2000;
   private static final int MAX_RESPONSE = 131072;
   private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(60);
+  private static final String PERMITTED_CATEGORIES = permittedCategories();
   private static final Pattern AMOUNT =
       Pattern.compile("[0-9]{1,20}(\\.[0-9]{1,2})?");
   private static final Pattern FOREIGN_CURRENCY =
@@ -211,7 +212,9 @@ public final class ChatInterpreter {
     String rules =
         "Extract editable Malaysian ringgit expense drafts. Today in Kuala Lumpur is "
             + today
-            + ". Permitted categories are FOOD, RENT, TRANSPORT and OTHER. Return one JSON value"
+            + ". Permitted categories are "
+            + PERMITTED_CATEGORIES
+            + ". Return one JSON value"
             + " only. Use the exact agreed fields and no extras. A single draft has exactly"
             + " {\"amount\":\"8.50\",\"date\":\"YYYY-MM-DD\",\"description\":\"brief purchase"
             + " description\",\"category\":\"FOOD\",\"needsClarification\":false}. Amount must"
@@ -469,13 +472,23 @@ public final class ChatInterpreter {
   }
 
   private static Category readCategory(Json value, String source, Split pending) throws Exception {
-    String category = readText(value, "category", source, pending);
+    String category = readText(value, "category", source, pending).strip();
     try {
-      return Category.valueOf(category);
+      return Category.valueOf(category.toUpperCase(Locale.ROOT));
     } catch (IllegalArgumentException ex) {
       throw reviewFailure(
-          "The AI category must be FOOD, RENT, TRANSPORT or OTHER.", source, pending);
+          "The AI category must be one of " + PERMITTED_CATEGORIES + ".", source, pending);
     }
+  }
+
+  private static String permittedCategories() {
+    Category[] categories = Category.values();
+    StringBuilder names = new StringBuilder();
+    for (int i = 0; i < categories.length; i++) {
+      if (i > 0) names.append(", ");
+      names.append(categories[i].name());
+    }
+    return names.toString();
   }
 
   private static Reply checkedSplit(

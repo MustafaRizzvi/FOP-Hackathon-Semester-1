@@ -118,18 +118,23 @@ public final class ChatInterpreterChecks {
       check(draft.amount().equals("8.50"), "exact decimal text preserved");
       check(draft.date().equals("2026-12-01"), "Kuala Lumpur date accepted");
       check(draft.category() == Category.FOOD, "single category decoded");
-      check(
-          fixture.requestBody.contains("2026-12-01")
-              && fixture.requestBody.contains("FOOD")
-              && fixture.requestBody.contains("RENT")
-              && fixture.requestBody.contains("TRANSPORT")
-              && fixture.requestBody.contains("OTHER"),
-          "date and permitted categories sent");
+      check(fixture.requestBody.contains("2026-12-01"), "Kuala Lumpur date sent");
+      for (Category category : Category.values())
+        check(
+            fixture.requestBody.contains(category.name()),
+            "permitted category sent: " + category.name());
       check(fixture.requestBody.contains("\"model\":\"fixture-model\""), "configured model sent");
       check(
           "Bearer fixture-secret".equals(fixture.authorization),
           "configured credential sent as bearer authorization");
       check(!fixture.requestBody.contains("fixture-secret"), "credential omitted from prompt body");
+
+      fixture.content = fixture.content.replace("\"category\":\"FOOD\"", "\"category\":\" food \"");
+      ChatInterpreter.Reply normalized =
+          interpreter.interpret("I spent RM 8.50 on lunch at the canteen.", TODAY, null);
+      check(
+          normalized.drafts()[0].category() == Category.FOOD,
+          "category case and surrounding spaces normalized");
     }
   }
 
