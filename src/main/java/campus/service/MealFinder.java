@@ -19,10 +19,10 @@ public final class MealFinder {
     return false;
   }
 
-  private static boolean matches(Plan p, MealItem meal) {
-    if (!p.categories.equals("ANY") && !contains(p.categories, meal.category())) return false;
-    if (!p.tags.equals("ANY"))
-      for (String tag : p.tags.split(",")) if (!contains(meal.tags(), tag)) return false;
+  private static boolean matches(String categories, String tags, MealItem meal) {
+    if (!categories.equals("ANY") && !contains(categories, meal.category())) return false;
+    if (!tags.equals("ANY"))
+      for (String tag : tags.split(",")) if (!contains(meal.tags(), tag)) return false;
     return true;
   }
 
@@ -34,6 +34,11 @@ public final class MealFinder {
       Comparator.comparingLong(MealItem::price).thenComparing(NAMES);
 
   public static Result find(MonthData data, BudgetService.Budget budget, LocalTime departure) {
+    return find(data, budget, departure, data.plan.categories, data.plan.tags);
+  }
+
+  public static Result find(MonthData data, BudgetService.Budget budget, LocalTime departure,
+      String categories, String tags) {
     LocalDate date = budget.next();
     LocalDateTime arrival =
         date == null ? null : date.atTime(departure).plusMinutes(data.plan.minutes);
@@ -46,7 +51,7 @@ public final class MealFinder {
     if (arrival != null && arrival.toLocalDate().equals(date)) {
       for (int i = 0; i < size; i++) {
         MealItem m = data.item(i);
-        if (m.outlet().isBlank() || m.name().isBlank() || !matches(data.plan, m)) continue;
+        if (m.outlet().isBlank() || m.name().isBlank() || !matches(categories, tags, m)) continue;
         if (m.verified() && m.intervalAt(arrival).isEmpty()) continue;
         if (m.price() < 0) {
           if (budget.balance() > 0) unpriced[x++] = m;
