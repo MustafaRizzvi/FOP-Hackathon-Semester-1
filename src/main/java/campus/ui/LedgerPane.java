@@ -1,73 +1,189 @@
 package campus.ui;
 
-import static campus.model.Money.rm;
 import static campus.ui.Style.*;
 
 import campus.ai.Draft;
 import campus.model.*;
+import campus.service.*;
 import java.awt.*;
+import java.awt.event.*;
 import javax.swing.*;
+import javax.swing.border.*;
 import javax.swing.table.AbstractTableModel;
 
+/** Screen 4: where the allowance went. Every total opens the receipts behind it. */
 final class LedgerPane extends JPanel {
   private final Desk desk;
-  private final JPanel entries = card();
+  private final Page page = new Page();
+  private final Col receipts = card();
   private final Expense[] active;
   private int count;
+  private Category filter;
 
   LedgerPane(Desk desk) {
     this.desk = desk;
     MonthData d = desk.service.data();
-    var b = desk.service.budget();
+    BudgetService.Budget b = desk.service.budget();
+    Plan p = d.plan;
     active = new Expense[d.revisionCount()];
+    filter = desk.ledgerFilter;
     setOpaque(false);
-    setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
-    JPanel totals = grid(3, 10);
-    totals.add(metric("Monthly actual", rm(b.actual())));
-    totals.add(metric("Original food target", rm(b.target())));
-    totals.add(metric("Target less food spent", rm(b.target() - b.food())));
-    Style.add(this, totals);
-    gap(this, 10);
-    Style.add(
-        this,
-        label("Allowance less actual spending   " + rm(d.plan.allowance - b.actual()), 15, INK));
-    gap(this, 18);
-    JPanel categories = grid(4, 8);
-    for (Category c : Category.values())
-      categories.add(button(pretty(c.name()) + "   " + rm(b.total(c)), false, () -> show(c)));
-    Style.add(this, categories);
-    gap(this, 12);
-    Style.add(this, entries);
-    show(null);
+    setLayout(new BorderLayout());
+    page.setBorder(new EmptyBorder(8, 32, 24, 32));
+
+    // Food target, actual food, the signed variance and the month's total.
+    long variance = b.target() - b.food();
+    Grid top = adaptiveGrid(4, 232, 14);
+    top.add(metric("Original Food Target", rm(b.target()), "Locked when the plan was saved.", INK));
+    top.add(metric("Actual Food Spending", rm(b.food()), "Latest revision of each food receipt.", INK));
+    top.add(
+        metric(
+            "Signed Variance",
+            signed(variance),
+            variance > 0
+                ? "Target minus food: under the target."
+                : variance < 0 ? "Target minus food: over the target." : "Target minus food: exactly on target.",
+            variance < 0 ? BAD : variance > 0 ? Theme.OK_FG : INK));
+    top.add(metric("Total Monthly Actuals", rm(b.actual()), "Food + rent + transport + other.", INK));
+    page.put(top);
+    page.gap(16);
+
+    // Plan against actual, each actual opens its receipts.
+    Col sum = card();
+    sum.put(title("Planned against actual"));
+    sum.gap(4);
+    sum.put(note("Select an actual amount to see the exact receipts that make it up."));
+    sum.gap(10);
+    JPanel grid = new JPanel(new GridBagLayout());
+    grid.setOpaque(false);
+    grid.setAlignmentX(Component.LEFT_ALIGNMENT);
+    header(grid, 0);
+    line(grid, 1, "Food", rm(b.target()), Category.FOOD, b.food(), b.target() - b.food(), false);
+    line(grid, 2, "Rent", rm(p.rent), Category.RENT, b.rent(), p.rent - b.rent(), b.rent() == 0 && p.rent > 0);
+    line(grid, 3, "Transport", rm(p.commute), Category.TRANSPORT, b.transit(), p.commute - b.transit(),
+        b.transit() == 0 && p.commute > 0);
+    line(grid, 4, "Other", "—", Category.OTHER, b.other(), -b.other(), false);
+    line(grid, 5, "Monthly actual", rm(p.allowance) + " allowance", null, b.actual(), p.allowance - b.actual(), false);
+    sum.put(grid);
+    sum.gap(8);
+    sum.put(
+        note(
+            "Monthly actual = food + rent + transport + other. An unpaid commitment reduces what"
+                + " is available but counts as spending only once its payment is saved."));
+    page.put(sum);
+    page.gap(16);
+
+    receipts.setName("ledger.receipts");
+    page.put(receipts);
+    add(scroll(page));
+    show(filter);
   }
 
-  private void show(Category filter) {
-    entries.removeAll();
+  private static void header(JPanel g, int row) {
+    String[] names = {"", "Planned", "Actual", "Difference"};
+    for (int i = 0; i < names.length; i++) {
+      GridBagConstraints c = cell(i, row);
+      JLabel l = label(names[i], 12, Font.BOLD, MUTED);
+      l.setHorizontalAlignment(i == 0 ? SwingConstants.LEFT : SwingConstants.RIGHT);
+      g.add(l, c);
+    }
+  }
+
+  private static GridBagConstraints cell(int x, int y) {
+    GridBagConstraints c = new GridBagConstraints();
+    c.gridx = x;
+    c.gridy = y;
+    c.insets = new Insets(3, 6, 3, 6);
+    c.anchor = x == 0 ? GridBagConstraints.WEST : GridBagConstraints.EAST;
+    c.weightx = x == 0 ? 1 : 0;
+    c.fill = x == 0 ? GridBagConstraints.HORIZONTAL : GridBagConstraints.NONE;
+    return c;
+  }
+
+  private void line(
+      JPanel g, int row, String name, String planned, Category c, long actual, long diff, boolean unpaid) {
+    boolean total = c == null;
+    g.add(label(name, 14, total ? Font.BOLD : Font.PLAIN, INK), cell(0, row));
+    JLabel p = label(planned, 14, MUTED);
+    p.setHorizontalAlignment(SwingConstants.RIGHT);
+    g.add(p, cell(1, row));
+    Btn open = link(rm(actual), () -> select(c));
+    open.setName(c == null ? "ledger.total.all" : "ledger.total." + c.name());
+    open.getAccessibleContext()
+        .setAccessibleName(
+            (total ? "All receipts" : pretty(c.name()) + " receipts") + ", total " + rm(actual));
+    open.setToolTipText(total ? "Show all receipts" : "Show " + pretty(c.name()).toLowerCase() + " receipts");
+    g.add(open, cell(2, row));
+    JComponent diffCell;
+    if (unpaid) diffCell = pill("Not paid yet", Tone.NEUTRAL);
+    else if (c == Category.OTHER) diffCell = label(actual == 0 ? "—" : "No plan", 14, MUTED);
+    else if (diff == 0) diffCell = pill("On plan", Tone.OK);
+    else diffCell = pill(rm(Math.abs(diff)) + (diff > 0 ? " under" : " over"), diff > 0 ? Tone.OK : Tone.BAD);
+    GridBagConstraints dc = cell(3, row);
+    g.add(diffCell, dc);
+  }
+
+  private void select(Category c) {
+    desk.ledgerFilter = c;
+    desk.ledgerSelected = null;
+    show(c);
+    SwingUtilities.invokeLater(() -> receipts.scrollRectToVisible(new Rectangle(0, 0, receipts.getWidth(), Math.min(receipts.getHeight(), 300))));
+  }
+
+  private void show(Category only) {
+    filter = only;
+    receipts.removeAll();
     count = 0;
     MonthData d = desk.service.data();
+    long sum = 0;
     for (int i = d.revisionCount() - 1; i >= 0; i--) {
       Expense e = d.row(i);
-      if (e == d.latest(e.id) && (filter == null || filter == e.category)) active[count++] = e;
+      if (e == d.latest(e.id) && (only == null || only == e.category)) {
+        active[count++] = e;
+        sum += e.amount;
+      }
     }
-    JPanel header = panel(new BorderLayout());
-    header.add(heading(filter == null ? "All receipts" : pretty(filter.name()) + " receipts"));
-    header.add(
-        button("All receipts · " + rm(desk.service.budget().actual()), false, () -> show(null)),
-        BorderLayout.EAST);
-    Style.add(entries, header);
-    gap(entries, 10);
+    receipts.put(title("Receipts"));
+    receipts.gap(8);
+    Btn[] chips = new Btn[5];
+    Grid row = grid(5, 8);
+    for (int i = 0; i < chips.length; i++) {
+      final Category c = i == 0 ? null : Category.values()[i - 1];
+      chips[i] = secondary(c == null ? "All" : pretty(c.name()), () -> select(c));
+      chips[i].putClientProperty("pill36", Boolean.TRUE);
+      chips[i].setBorder(new EmptyBorder(6, 16, 6, 16));
+      chips[i].setCurrent(c == only);
+      chips[i].setName("ledger.filter." + (c == null ? "ALL" : c.name()));
+      row.add(chips[i]);
+    }
+    receipts.put(row);
+    receipts.gap(10);
+    receipts.put(
+        note(
+            (only == null ? "All receipts" : pretty(only.name()) + " receipts")
+                + "  ·  "
+                + count
+                + (count == 1 ? " receipt" : " receipts")
+                + "  ·  "
+                + rm(sum)));
+    receipts.gap(10);
     if (count == 0) {
-      Style.add(entries, note("No receipts in this selection."));
+      receipts.put(
+          body(
+              d.revisionCount() == 0
+                  ? "No receipts yet. Record rent, fares and lunches in Expense chat and they appear here."
+                  : "No receipts in this selection."));
+      if (d.revisionCount() == 0) {
+        receipts.gap(10);
+        receipts.put(buttons(primary("Log expense", () -> desk.showPage(Desk.CHAT))));
+      }
     } else {
+      String[] cols = {"ID", "Date", "Description", "Category", "Lunch slot", "RM", "Rev"};
       JTable table =
-          new JTable(
+          table(
               new AbstractTableModel() {
-                final String[] columns = {
-                  "Receipt", "Date", "Description", "Category", "Amount (RM)", "Revision"
-                };
-
                 public int getColumnCount() {
-                  return columns.length;
+                  return cols.length;
                 }
 
                 public int getRowCount() {
@@ -75,34 +191,34 @@ final class LedgerPane extends JPanel {
                 }
 
                 public String getColumnName(int i) {
-                  return columns[i];
+                  return cols[i];
                 }
 
                 public Object getValueAt(int row, int col) {
                   Expense e = active[row];
                   return switch (col) {
                     case 0 -> e.id;
-                    case 1 -> e.date;
+                    case 1 -> Style.date(e.date);
                     case 2 -> e.description;
                     case 3 -> pretty(e.category.name());
-                    case 4 -> Money.digits(e.amount);
+                    case 4 -> e.plannedLunchDate().map(Style::date).orElse("—");
+                    case 5 -> Money.digits(e.amount);
                     default -> e.revision;
                   };
                 }
               });
-      table.setRowHeight(32);
-      table.setShowVerticalLines(false);
-      table.setGridColor(RULE);
-      table.setSelectionBackground(PALE);
-      table.setSelectionForeground(INK);
-      table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-      table.getColumnModel().getColumn(2).setPreferredWidth(180);
-      table.getTableHeader().setReorderingAllowed(false);
-      table.getTableHeader().setBackground(PAPER);
-      table.setPreferredScrollableViewportSize(new Dimension(600, Math.min(250, 32 * count)));
-      table.setRowSelectionInterval(0, 0);
-      Style.add(entries, new JScrollPane(table));
-      gap(entries, 10);
+      table.setName("ledger.table");
+      table.getAccessibleContext().setAccessibleName("Receipts");
+      int[] widths = {56, 100, 190, 110, 100, 80, 46};
+      for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+      table.getColumnModel().getColumn(5).setCellRenderer(new Right());
+      table.getColumnModel().getColumn(6).setCellRenderer(new Right());
+      int pick = 0;
+      for (int i = 0; i < count; i++) if (active[i].id.equals(desk.ledgerSelected)) pick = i;
+      table.setRowSelectionInterval(pick, pick);
+      receipts.put(tableBlock(table));
+      receipts.gap(12);
+
       Runnable correct =
           () -> {
             int i = table.getSelectedRow();
@@ -111,53 +227,50 @@ final class LedgerPane extends JPanel {
             boolean ok =
                 new ReviewDialog(
                         desk,
-                        new Draft(
-                            Money.digits(e.amount), e.date.toString(), e.description, e.category),
+                        new Draft(Money.digits(e.amount), e.date.toString(), e.description, e.category),
                         e,
                         desk.service.review(e),
                         "Correct " + e.id,
                         null)
                     .open();
-            if (ok) desk.showPage(3);
+            if (ok) {
+              desk.ledgerFilter = filter;
+              desk.ledgerSelected = e.id;
+              desk.showPage(Desk.LEDGER);
+            }
           };
+      Btn fix = primary("Correct receipt", correct);
+      fix.setName("ledger.correct");
+      Btn history =
+          secondary(
+              "History",
+              () -> {
+                int i = table.getSelectedRow();
+                if (i >= 0) Dialogs.history(desk, active[i].id);
+              });
+      history.setName("ledger.history");
+      receipts.put(buttons(fix, history));
+      receipts.gap(6);
+      receipts.put(note("Select a row, then Correct receipt or History. Enter also opens a correction."));
       table.addMouseListener(
-          new java.awt.event.MouseAdapter() {
-            public void mouseClicked(java.awt.event.MouseEvent e) {
+          new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
               if (e.getClickCount() == 2) correct.run();
             }
           });
-      Style.add(
-          entries,
-          row(
-              button("Correct receipt", true, correct),
-              button(
-                  "History",
-                  false,
-                  () -> {
-                    int i = table.getSelectedRow();
-                    if (i < 0) return;
-                    String id = active[i].id;
-                    StringBuilder h = new StringBuilder();
-                    for (int j = 0; j < d.revisionCount(); j++) {
-                      Expense e = d.row(j);
-                      if (e.id.equals(id))
-                        h.append("Revision ")
-                            .append(e.revision)
-                            .append("   ·   ")
-                            .append(e.date)
-                            .append("   ·   ")
-                            .append(rm(e.amount))
-                            .append("\n")
-                            .append(e.category)
-                            .append("   ·   ")
-                            .append(e.description)
-                            .append(e.plannedLunchDate().isPresent() ? "   ·   Planned lunch" : "")
-                            .append("\n\n");
-                    }
-                    desk.message(id + " history", h.toString());
-                  })));
+      table.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke("ENTER"), "correct");
+      table.getActionMap()
+          .put(
+              "correct",
+              new AbstractAction() {
+                public void actionPerformed(ActionEvent e) {
+                  correct.run();
+                }
+              });
     }
-    entries.revalidate();
-    entries.repaint();
+    invalidateTree(page);
+    page.revalidate();
+    page.repaint();
   }
 }

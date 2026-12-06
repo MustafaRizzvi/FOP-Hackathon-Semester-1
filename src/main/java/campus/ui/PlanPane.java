@@ -1,6 +1,5 @@
 package campus.ui;
 
-import static campus.model.Money.rm;
 import static campus.ui.Style.*;
 
 import campus.model.*;
@@ -8,334 +7,309 @@ import campus.service.*;
 import java.awt.*;
 import java.time.*;
 import javax.swing.*;
-import javax.swing.event.*;
+import javax.swing.border.*;
 
+/** Screen 1: enter commitments, preferences and lunch dates, check the sum, then lock the plan. */
 final class PlanPane extends JPanel {
   private final Desk desk;
   private final LocalDate today;
   private final YearMonth month;
-  private final JTextField allowance = input(""),
-      rent = input(""),
-      commute = input("0.00"),
-      minutes = input("");
-  private final JComboBox<Plan.Mode> mode = new JComboBox<>(Plan.Mode.values());
-  private final JCheckBox[] foods = choices("Any", "Rice", "Wrap", "Fruit", "Noodles"),
-      tags = choices("Any", "Vegetarian", "Omnivore");
-  private final JToggleButton[] dates = new JToggleButton[32];
-  private final JLabel preview = label("", 15, INK);
-  private final JPanel calendar = card();
-  private final JLabel selectedDates = label("", 14, PINE);
+  private PlanForm form;
+  private final Wrap calc = new Wrap("", 16, Font.BOLD, INK),
+      calcDetail = new Wrap("", 14, Font.PLAIN, MUTED);
 
   PlanPane(Desk desk) {
     this.desk = desk;
     today = desk.service.today();
     month = YearMonth.from(today);
-    setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
     setOpaque(false);
+    setLayout(new BorderLayout());
     if (desk.service.data() != null) {
-      saved();
+      add(scroll(savedView()));
       return;
     }
-    if (desk.demo) {
-      allowance.setText("360.00");
-      rent.setText("300.00");
-      mode.setSelectedItem(Plan.Mode.BUS);
-      commute.setText("28.00");
-      minutes.setText("35");
-      tags[0].setSelected(false);
-      tags[1].setSelected(true);
+    form = new PlanForm(desk);
+    Page page = new Page();
+    page.setBorder(new EmptyBorder(0, 32, 20, 32));
+    page.put(form.banner());
+    page.gap(8);
+    Grid kpis = grid(3, 16);
+    kpis.add(allowanceKpi);
+    kpis.add(poolKpi);
+    kpis.add(capKpi);
+    page.put(kpis);
+    page.gap(16);
+    Grid columns = grid(2, 16);
+    columns.add(form.commitmentsAndPreferencesCard());
+    columns.add(form.calendarCard());
+    page.put(columns);
+    add(scroll(page));
+    Btn review = primary("Review & Save Plan →", () -> review(desk, form));
+    review.setName("plan.review");
+    add(calcBar(review), BorderLayout.SOUTH);
+    form.onChange(this::refresh);
+    refresh();
+  }
+
+  /** A summary figure that updates as the form changes. */
+  private static final class Kpi extends Card {
+    private final JLabel value = label("—", 26, Font.BOLD, INK);
+    private final Wrap detail = new Wrap("", 13, Font.PLAIN, MUTED);
+
+    private final boolean hero;
+
+    Kpi(String name, boolean hero) {
+      super(CARD, RULE, 18, 22, true);
+      this.hero = hero;
+      put(caption(name));
+      gap(6);
+      put(value);
+      gap(4);
+      put(detail);
     }
-    JPanel columns = grid(2, 16);
-    JPanel left = card();
-    Style.add(left, heading("Monthly commitments"));
-    gap(left, 12);
-    JPanel money = grid(2, 10);
-    money.add(field("Allowance (RM)", allowance));
-    money.add(field("Full rent (RM)", rent));
-    Style.add(left, money);
-    gap(left, 13);
-    Style.add(left, field("Commute mode", mode));
-    gap(left, 12);
-    JPanel travel = grid(2, 10);
-    travel.add(field("Monthly commute (RM)", commute));
-    travel.add(field("One-way minutes", minutes));
-    Style.add(left, travel);
-    gap(left, 10);
-    Style.add(left, note("Include rent and fares already paid this month."));
-    gap(left, 14);
-    Style.add(left, heading("Meal preferences"));
-    gap(left, 8);
-    Style.add(left, label("Food categories", 13, MUTED));
-    Style.add(left, checkGrid(foods, 3));
-    gap(left, 6);
-    Style.add(left, label("Required dietary tags", 13, MUTED));
-    Style.add(left, checkGrid(tags, 2));
-    columns.add(left);
-    buildCalendar();
-    columns.add(calendar);
-    Style.add(this, columns);
-    gap(this, 12);
-    JPanel footer = card();
-    Style.add(footer, preview);
-    gap(footer, 8);
-    Style.add(footer, button("Review monthly plan", true, this::review));
-    Style.add(this, footer);
-    mode.addActionListener(
-        e -> {
-          Plan.Mode m = (Plan.Mode) mode.getSelectedItem();
-          commute.setText(m == Plan.Mode.WALK || m == Plan.Mode.CYCLE ? "0.00" : "");
-          update();
-        });
-    DocumentListener listener =
-        new DocumentListener() {
-          public void changedUpdate(DocumentEvent e) {
-            update();
-          }
 
-          public void insertUpdate(DocumentEvent e) {
-            update();
-          }
-
-          public void removeUpdate(DocumentEvent e) {
-            update();
-          }
-        };
-    for (JTextField t : new JTextField[] {allowance, rent, commute, minutes})
-      t.getDocument().addDocumentListener(listener);
-    update();
-  }
-
-  private static JCheckBox[] choices(String... names) {
-    JCheckBox[] boxes = new JCheckBox[names.length];
-    for (int i = 0; i < boxes.length; i++) {
-      boxes[i] = new JCheckBox(names[i], i == 0);
-      boxes[i].setOpaque(false);
+    @Override
+    void paintBody(Graphics2D g, Rectangle r) {
+      if (hero) paintHero(g, r);
+      else super.paintBody(g, r);
     }
-    return boxes;
-  }
 
-  private JPanel checkGrid(JCheckBox[] boxes, int cols) {
-    JPanel grid = grid(cols, 0);
-    for (JCheckBox b : boxes) {
-      grid.add(b);
-      b.addActionListener(
-          e -> {
-            if (b == boxes[0] && b.isSelected()) {
-              for (int j = 1; j < boxes.length; j++) boxes[j].setSelected(false);
-            }
-            if (b != boxes[0] && b.isSelected()) boxes[0].setSelected(false);
-            boolean any = false;
-            for (JCheckBox c : boxes) any |= c.isSelected();
-            if (!any) boxes[0].setSelected(true);
-            update();
-          });
-    }
-    return grid;
-  }
-
-  private static String selected(JCheckBox[] boxes) {
-    StringBuilder s = new StringBuilder();
-    for (JCheckBox b : boxes)
-      if (b.isSelected()) {
-        if (s.length() > 0) s.append(',');
-        s.append(b.getText().toUpperCase(java.util.Locale.ROOT));
-      }
-    return s.toString();
-  }
-
-  private void buildCalendar() {
-    Style.add(calendar, heading(month(month)));
-    gap(calendar, 5);
-    JTextArea instruction = note("Select the dates you plan to have lunch on campus.");
-    instruction.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
-    Style.add(calendar, instruction);
-    gap(calendar, 12);
-    JPanel g = grid(7, 3);
-    for (String d : new String[] {"M", "T", "W", "T", "F", "S", "S"}) {
-      JLabel h = label(d, 13, MUTED);
-      h.setHorizontalAlignment(SwingConstants.CENTER);
-      g.add(h);
-    }
-    for (int i = 1; i < month.atDay(1).getDayOfWeek().getValue(); i++) g.add(new JLabel());
-    for (int i = 1; i <= month.lengthOfMonth(); i++) {
-      LocalDate d = month.atDay(i);
-      JToggleButton b = new JToggleButton("" + i);
-      b.setMargin(new Insets(6, 1, 6, 1));
-      b.setPreferredSize(new Dimension(35, 37));
-      b.setEnabled(!d.isBefore(today));
-      b.setToolTipText(date(d));
-      b.getAccessibleContext().setAccessibleName(date(d));
-      b.setSelected(desk.demo && !d.isBefore(today) && (i == 1 || i == 8 || i == 15 || i == 22));
-      b.setUI(
-          new javax.swing.plaf.basic.BasicToggleButtonUI() {
-            @Override
-            protected void paintButtonPressed(Graphics g, AbstractButton b) {
-              g.setColor(PINE);
-              g.fillRect(0, 0, b.getWidth(), b.getHeight());
-            }
-          });
-      paintDate(b);
-      b.addActionListener(
-          e -> {
-            paintDate(b);
-            update();
-          });
-      dates[i] = b;
-      g.add(b);
-    }
-    g.setMaximumSize(new Dimension(Integer.MAX_VALUE, g.getPreferredSize().height));
-    Style.add(calendar, g);
-    gap(calendar, 16);
-    Style.add(calendar, selectedDates);
-    calendar.add(Box.createVerticalGlue());
-  }
-
-  private void paintDate(JToggleButton b) {
-    b.setOpaque(true);
-    b.setBackground(b.isSelected() ? PINE : WHITE);
-    b.setForeground(b.isSelected() ? WHITE : INK);
-    b.setBorder(BorderFactory.createLineBorder(b.isSelected() ? PINE : RULE));
-  }
-
-  private Plan collect() throws ValidationException {
-    long a = Money.parse(allowance.getText(), "Allowance"),
-        r = Money.parse(rent.getText(), "Rent"),
-        c = Money.parse(commute.getText(), "Commute cost");
-    int m;
-    try {
-      String raw = minutes.getText().strip();
-      if (!raw.matches("[0-9]+")) throw new NumberFormatException();
-      m = Integer.parseInt(raw);
-    } catch (NumberFormatException ex) {
-      throw new ValidationException("Minutes", "Enter whole minutes from 0 to 1,440.");
-    }
-    LocalDate[] slots = new LocalDate[month.lengthOfMonth()];
-    int n = 0;
-    for (int i = 1; i < dates.length; i++)
-      if (dates[i] != null && dates[i].isSelected()) slots[n++] = month.atDay(i);
-    return new Plan(
-        month,
-        a,
-        r,
-        (Plan.Mode) mode.getSelectedItem(),
-        c,
-        m,
-        selected(foods),
-        selected(tags),
-        slots,
-        n,
-        today.getDayOfMonth() == 1);
-  }
-
-  private void update() {
-    int count = 0;
-    for (JToggleButton date : dates) if (date != null && date.isSelected()) count++;
-    selectedDates.setText(
-        count == 0
-            ? "No lunches planned."
-            : count + " campus lunch" + (count == 1 ? "" : "es") + " selected");
-    try {
-      Plan p = collect();
-      var b = BudgetService.calculate(new MonthData(p), today);
-      preview.setText(
-          rm(b.target())
-              + " for food    /    "
-              + (b.remaining() == 0
-                  ? "No lunches planned."
-                  : b.remaining() + " lunches    /    " + rm(b.cap()) + " per lunch"));
-    } catch (ValidationException ex) {
-      preview.setText("Complete the plan to preview your lunch budget.");
+    void set(String v, String d, Color color) {
+      value.setText(v);
+      value.setForeground(color);
+      detail.setText(d);
+      invalidateTree(this);
+      revalidate();
     }
   }
 
-  private JComponent fieldFor(String s) {
-    return switch (s) {
-      case "Allowance" -> allowance;
-      case "Rent" -> rent;
-      case "Commute cost" -> commute;
-      case "Minutes" -> minutes;
-      default -> calendar;
-    };
+  private final Kpi allowanceKpi = new Kpi("Monthly Allowance", false),
+      poolKpi = new Kpi("Food Budget Pool", true),
+      capKpi = new Kpi("Per-Lunch Cap", false);
+
+  private JComponent calcBar(Btn review) {
+    JPanel bar = new JPanel(new BorderLayout(16, 0));
+    bar.setOpaque(true);
+    bar.setBackground(CARD);
+    bar.setBorder(new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 32, 14, 32)));
+    Col text = new Col();
+    text.put(caption("YOUR FOOD BUDGET"));
+    text.gap(3);
+    text.put(calc);
+    text.gap(2);
+    text.put(calcDetail);
+    bar.add(text);
+    JPanel east = new JPanel(new BorderLayout());
+    east.setOpaque(false);
+    east.add(review, BorderLayout.SOUTH);
+    bar.add(east, BorderLayout.EAST);
+    return bar;
   }
 
-  private void review() {
-    desk.attempt(
-        this,
-        () -> {
-          Plan p = collect();
-          var b = BudgetService.calculate(new MonthData(p), today);
-          String text =
-              lines(
-                  rm(p.allowance)
-                      + " − "
-                      + rm(p.rent)
-                      + " − "
-                      + rm(p.commute)
-                      + " = "
-                      + rm(p.allowance - p.rent - p.commute),
-                  "Food target   " + rm(b.target()) + "     Shortfall   " + rm(b.shortfall()),
-                  b.remaining() == 0
-                      ? "No lunches planned."
-                      : b.remaining()
-                          + " lunches at "
-                          + rm(b.cap())
-                          + " each, with "
-                          + b.remainder()
-                          + " sen held.",
-                  "",
-                  "Saving locks the original commitments and lunch dates for this month.");
-          if (JOptionPane.showOptionDialog(
-                      this,
-                      text,
-                      "Review monthly plan",
-                      JOptionPane.DEFAULT_OPTION,
-                      JOptionPane.PLAIN_MESSAGE,
-                      null,
-                      new String[] {"Save plan", "Back"},
-                      "Save plan")
-                  == 0
-              && desk.attempt(this, () -> desk.service.savePlan(p), this::fieldFor))
-            desk.showPage(1);
-        },
-        this::fieldFor);
+  private void refresh() {
+    PlanForm.Preview p = form.preview();
+    if (p == null) {
+      allowanceKpi.set("—", "Enter your commitments.", MUTED);
+      poolKpi.set("—", "Allowance minus rent and commute.", MUTED);
+      capKpi.set("—", "Needs a food budget and lunch dates.", MUTED);
+      calc.setText("Enter allowance, rent, commute cost and travel time to see your food budget.");
+      calc.setForeground(MUTED);
+      calcDetail.setText("Saving locks the allowance, rent, commute and lunch dates for " + month(month) + ".");
+      return;
+    }
+    allowanceKpi.set(rm(p.plan().allowance), "Before rent and commute.", INK);
+    poolKpi.set(
+        rm(p.budget().target()),
+        p.bad() ? "Commitments exceed the allowance by " + rm(p.budget().shortfall()) + "." : "Left for food after rent and commute.",
+        p.bad() ? BAD : INK);
+    capKpi.set(
+        p.budget().remaining() == 0 ? "—" : rm(p.budget().cap()),
+        p.budget().remaining() == 0 ? "No lunches planned." : "across " + p.budget().remaining() + " lunch" + (p.budget().remaining() == 1 ? "" : "es"),
+        p.budget().remaining() == 0 ? MUTED : Theme.OK_FG);
+    calc.setForeground(p.bad() ? BAD : INK);
+    calc.setText(p.line());
+    calcDetail.setText(p.detail() + "  Saving locks this plan for " + month(month) + ".");
+    invalidateTree(calc.getParent());
+    calc.getParent().revalidate();
   }
 
-  private void saved() {
-    Plan p = desk.service.data().plan;
-    var b = desk.service.budget();
-    JPanel metrics = grid(3, 10);
-    metrics.add(metric("Allowance", rm(p.allowance)));
-    metrics.add(metric("Original food target", rm(b.target())));
-    metrics.add(metric("Planned lunches", "" + p.slotCount));
-    Style.add(this, metrics);
-    gap(this, 14);
-    JPanel notes = card();
-    Style.add(notes, heading("Saved monthly plan"));
-    gap(notes, 10);
-    StringBuilder datesText = new StringBuilder();
+  /** The lock-in step shared with onboarding: show the sum, then save off the Swing thread. */
+  static void review(Desk desk, PlanForm form) {
+    form.banner().hideMessage();
+    Plan p = form.collect(true);
+    if (p == null) return;
+    YearMonth month = form.yearMonth();
+    BudgetService.Budget b = BudgetService.calculate(new MonthData(p), desk.service.today());
+    Col c = new Col();
+    c.put(label("Review monthly plan", 20, Font.BOLD, INK));
+    c.gap(4);
+    c.put(note("Check the sum, then save. The original plan cannot be changed afterwards."));
+    c.gap(14);
+    Dialogs.Rows rows =
+        new Dialogs.Rows()
+            .add("Allowance", rm(p.allowance))
+            .add("Rent", "− " + rm(p.rent))
+            .add("Commute · " + pretty(p.mode.name()), "− " + rm(p.commute))
+            .add("Left for food", rm(p.allowance - p.rent - p.commute), true, INK)
+            .add("Original food target", rm(b.target()), true, INK);
+    if (b.shortfall() > 0) rows.add("Shortfall", rm(b.shortfall()), true, BAD);
+    c.put(rows);
+    c.gap(10);
+    StringBuilder dates = new StringBuilder();
     for (int i = 0; i < p.slotCount; i++) {
-      if (i > 0) datesText.append(", ");
-      datesText.append(date(p.slot(i)));
+      if (i > 0) dates.append("  ·  ");
+      dates.append(date(p.slot(i)));
     }
-    Style.add(
-        notes,
+    c.put(
+        body(
+            p.slotCount == 0
+                ? "No lunches planned."
+                : p.slotCount
+                    + " lunch"
+                    + (p.slotCount == 1 ? "" : "es")
+                    + " at "
+                    + rm(b.cap())
+                    + " each:  "
+                    + dates
+                    + (b.remainder() == 0 ? "" : "  (" + b.remainder() + " sen held)")));
+    c.gap(4);
+    c.put(
         note(
-            lines(
-                "Rent   " + rm(p.rent),
-                "Commute   "
-                    + pretty(p.mode.name())
-                    + " · "
-                    + rm(p.commute)
-                    + " monthly · "
-                    + p.minutes
-                    + " min one way",
-                "Food categories   " + p.categories,
-                "Dietary tags   " + p.tags,
-                "Campus dates   " + (p.slotCount == 0 ? "No lunches planned." : datesText),
-                "",
-                "The original plan stays locked so you can compare it with actual spending.")));
-    gap(notes, 12);
-    Style.add(notes, button("Budget details", false, desk::details));
-    Style.add(this, notes);
+            pretty(p.mode.name())
+                + " · "
+                + p.minutes
+                + " min one way · "
+                + names(p.categories)
+                + " food · "
+                + names(p.tags)
+                + " diet"));
+    c.gap(14);
+    c.put(
+        new Banner(
+            false,
+            "Saving locks the allowance, rent, commute and lunch dates for "
+                + month(month)
+                + ". Your original food target stays visible for the whole month."));
+    Banner problem = new Banner(true);
+    c.gap(10);
+    c.put(problem);
+
+    JDialog d = new JDialog(desk, "Review monthly plan", Dialog.ModalityType.APPLICATION_MODAL);
+    d.getContentPane().setBackground(BG);
+    Btn save = primary("Save plan", null);
+    Btn back = secondary("Back", d::dispose);
+    save.setName("plan.save");
+    back.setName("plan.back");
+    save.addActionListener(
+        e ->
+            desk.save(
+                d,
+                () -> desk.service.savePlan(p),
+                new Desk.Outcome() {
+                  public void busy(boolean on) {
+                    save.setEnabled(!on);
+                    back.setEnabled(!on);
+                    save.setText(on ? "Saving…" : "Save plan");
+                  }
+
+                  public void saved() {
+                    d.dispose();
+                    desk.finishSetup();
+                  }
+
+                  public void invalid(ValidationException ex) {
+                    d.dispose();
+                    form.showInvalid(ex);
+                  }
+
+                  public void failed(String message) {
+                    problem.show(message);
+                  }
+                }));
+    Page page = new Page();
+    page.setBorder(new EmptyBorder(20, 24, 14, 24));
+    page.put(c);
+    JPanel south = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 12));
+    south.setBackground(CARD);
+    south.setBorder(new MatteBorder(1, 0, 0, 0, RULE));
+    south.add(back);
+    south.add(save);
+    d.setLayout(new BorderLayout());
+    d.add(scroll(page));
+    d.add(south, BorderLayout.SOUTH);
+    d.getRootPane().setDefaultButton(save);
+    d.getRootPane().registerKeyboardAction(e -> d.dispose(), KeyStroke.getKeyStroke("ESCAPE"), JComponent.WHEN_IN_FOCUSED_WINDOW);
+    int max = Math.max(380, desk.getHeight() - 60);
+    d.setSize(540, max);
+    for (int i = 0; i < 3; i++) {
+      invalidateTree(d.getContentPane());
+      d.getContentPane().validate();
+    }
+    d.setSize(540, Math.min(page.getPreferredSize().height + 110, max));
+    invalidateTree(d.getContentPane());
+    d.getContentPane().validate();
+    d.setLocationRelativeTo(desk);
+    d.setVisible(true);
+  }
+
+  // ---------------------------------------------------------------- locked view
+
+  private JComponent savedView() {
+    Plan p = desk.service.data().plan;
+    BudgetService.Budget b = desk.service.budget();
+    Page page = new Page();
+    page.setBorder(new EmptyBorder(0, 32, 24, 32));
+    page.put(
+        new Banner(
+            false,
+            "Plan locked for "
+                + month(p.month)
+                + ". The original target stays visible so you can compare it with what you spend."));
+    page.gap(14);
+    Grid metrics = grid(3, 12);
+    metrics.add(metric("Allowance", rm(p.allowance), null, INK));
+    metrics.add(
+        metric(
+            "Original food target",
+            rm(b.target()),
+            b.shortfall() > 0 ? "Commitments exceed the allowance by " + rm(b.shortfall()) + "." : null,
+            ACCENT));
+    metrics.add(
+        metric("Planned lunches", "" + p.slotCount, p.slotCount == 0 ? "No lunches planned." : null, INK));
+    page.put(metrics);
+    page.gap(16);
+
+    Grid columns = grid(2, 16);
+    Col left = card();
+    left.put(title("Commitments and preferences"));
+    left.gap(10);
+    left.put(
+        new Dialogs.Rows()
+            .add("Rent", rm(p.rent))
+            .add("Commute · " + pretty(p.mode.name()), rm(p.commute))
+            .add("Travel, one way", p.minutes + " min")
+            .add("Food categories", names(p.categories))
+            .add("Dietary tags", names(p.tags)));
+    left.gap(14);
+    left.put(secondary("Budget details", desk::budgetDetails));
+    columns.add(left);
+
+    Col right = card();
+    right.put(title("Lunch dates"));
+    right.gap(10);
+    if (p.slotCount == 0) right.put(body("No lunches planned."));
+    else {
+      Dialogs.Rows rows = new Dialogs.Rows();
+      for (int i = 0; i < p.slotCount; i++) {
+        LocalDate d = p.slot(i);
+        boolean vacant = BudgetService.vacant(desk.service.data(), d, null);
+        String status = !vacant ? "Lunch logged" : d.isBefore(today) ? "Passed, no lunch logged" : "Planned";
+        rows.add(date(d), status, false, vacant && d.isBefore(today) ? MUTED : INK);
+      }
+      right.put(rows);
+    }
+    columns.add(right);
+    page.put(columns);
+    return page;
   }
 }
