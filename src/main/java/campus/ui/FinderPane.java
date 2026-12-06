@@ -22,7 +22,7 @@ final class FinderPane extends JPanel {
     LocalDate today = desk.service.today();
     Plan plan = d.plan;
     Page page = new Page();
-    page.setBorder(new EmptyBorder(4, 28, 24, 28));
+    page.setBorder(new EmptyBorder(0, 32, 24, 32));
 
     // Actions come first so they are reachable at any window size.
     Btn log = primary("Log expense", () -> desk.showPage(Desk.CHAT));
@@ -94,32 +94,34 @@ final class FinderPane extends JPanel {
       page.gap(10);
     }
 
-    // What can I spend?
-    Grid metrics = grid(3, 12);
-    metrics.add(
-        metric(
-            "Available for food",
-            rm(b.available()),
-            b.remaining() == 0 ? null : "across " + b.remaining() + " unfilled lunch" + (b.remaining() == 1 ? "" : "es"),
-            b.available() == 0 ? MUTED : INK));
-    if (b.remaining() > 0)
+    MealFinder.Result result = b.next() == null ? null : MealFinder.find(d, b, desk.departure);
+    if (b.next() != null) {
+      page.put(hero(b, plan, result));
+      page.gap(16);
+      Grid metrics = grid(2, 16);
       metrics.add(
           metric(
-              "Next lunch cap",
-              rm(b.cap()),
-              b.available() == 0
-                  ? "Nothing left for food."
-                  : b.remainder() == 0 ? "Rounded down to a whole sen." : b.remainder() + " sen held for later.",
-              ACCENT));
-    else if (b.deficit() > 0)
-      metrics.add(metric("Deficit", rm(b.deficit()), "No cap while lunches are unplanned.", BAD));
-    else metrics.add(metric("Residual balance", rm(b.balance()), "No cap: no lunches left to plan.", INK));
-    metrics.add(
-        b.next() == null
-            ? metric("Next lunch", "None", noSlotReason(plan, expired), INK)
-            : metric("Next lunch", date(b.next()), longDate(b.next()), INK));
-    page.put(metrics);
-    page.gap(14);
+              "Available for food",
+              rm(b.available()),
+              "across " + b.remaining() + " unfilled lunch" + (b.remaining() == 1 ? "" : "es"),
+              b.available() == 0 ? MUTED : INK));
+      metrics.add(
+          metric(
+              "Lunches left",
+              "" + b.remaining(),
+              b.remainder() == 0 ? "Caps are rounded down to a whole sen." : b.remainder() + " sen held for later.",
+              INK));
+      page.put(metrics);
+    } else {
+      Grid metrics = grid(3, 16);
+      metrics.add(metric("Available for food", rm(b.available()), null, b.available() == 0 ? MUTED : INK));
+      if (b.deficit() > 0)
+        metrics.add(metric("Deficit", rm(b.deficit()), "No cap while lunches are unplanned.", BAD));
+      else metrics.add(metric("Residual balance", rm(b.balance()), "No cap: no lunches left to plan.", INK));
+      metrics.add(metric("Next lunch", "None", noSlotReason(plan, expired), INK));
+      page.put(metrics);
+    }
+    page.gap(16);
 
     if (b.next() == null) {
       Col empty = card();
@@ -133,8 +135,6 @@ final class FinderPane extends JPanel {
       return;
     }
 
-    MealFinder.Result result = MealFinder.find(d, b, desk.departure);
-
     // Departure, arrival and preferences stay in view.
     Col trip = card();
     trip.put(title("Your trip on " + date(b.next())));
@@ -142,6 +142,8 @@ final class FinderPane extends JPanel {
     Grid cols = grid(3, 14);
     JComboBox<String> time = new JComboBox<>(timeChoices());
     time.setEditable(true);
+    combo(time);
+    time.setRenderer(new ComboRenderer(v -> String.valueOf(v)));
     time.setSelectedItem(desk.departure.toString());
     time.setName("finder.depart");
     Field departF = new Field("Planned departure (24-hour)", time);
@@ -221,6 +223,51 @@ final class FinderPane extends JPanel {
     add(scroll(page));
   }
 
+  /** Banner: the next lunch, the trip, and the cap, on the light gradient hero card. */
+  private static final class HeroBanner extends HeroCard {
+    HeroBanner() {
+      super(20, 24);
+      setLayout(new BorderLayout(20, 0));
+    }
+  }
+
+  private JComponent hero(BudgetService.Budget b, Plan plan, MealFinder.Result result) {
+    HeroBanner h = new HeroBanner();
+    h.setName("finder.hero");
+    Col left = new Col();
+    left.put(caption("Next planned lunch"));
+    left.gap(6);
+    left.put(label(date(b.next()), 32, Font.BOLD, INK));
+    left.gap(2);
+    left.put(label(longDate(b.next()), 14, MUTED));
+    left.gap(14);
+    LocalDateTime arrival = result.arrival();
+    boolean sameDay = arrival.toLocalDate().equals(b.next());
+    Pill trip =
+        pill(
+            "Depart " + desk.departure + "  →  Arrive " + arrival.toLocalTime() + (sameDay ? "" : "  (" + date(arrival.toLocalDate()) + ")"),
+            sameDay ? Tone.INFO : Tone.BAD);
+    trip.setName("finder.trip");
+    left.put(trip);
+    h.add(left);
+    Card cap = new Card(CARD, RULE, 16, 18, true);
+    cap.put(caption("Next lunch cap"));
+    cap.gap(6);
+    cap.put(label(rm(b.cap()), 30, Font.BOLD, b.available() == 0 ? MUTED : INK));
+    cap.gap(4);
+    cap.put(
+        new Wrap(
+            b.available() == 0
+                ? "Nothing left for food."
+                : b.remainder() == 0 ? "Rounded down to a whole sen." : b.remainder() + " sen held for later.",
+            13,
+            Font.PLAIN,
+            MUTED));
+    cap.setPreferredSize(new Dimension(240, cap.getPreferredSize().height));
+    h.add(cap, BorderLayout.EAST);
+    return h;
+  }
+
   private static String noSlotReason(Plan plan, int expired) {
     if (plan.slotCount == 0) return "You did not select any campus dates.";
     if (expired > 0) return "The remaining planned dates have passed.";
@@ -235,43 +282,38 @@ final class FinderPane extends JPanel {
 
   private void section(Page page, String title, MealItem[] items, MealFinder.Result r, BudgetService.Budget b) {
     if (items.length == 0) return;
-    JLabel head = label(title + "  ·  " + items.length, 14, Font.BOLD, ACCENT);
+    JLabel head = label(title + "  ·  " + items.length, 14, Font.BOLD, MUTED);
     head.setName("finder.section." + title);
     page.put(head);
     page.gap(6);
     for (MealItem m : items) {
-      JPanel line = new JPanel(new BorderLayout(16, 0)) {
-        @Override
-        public Dimension getMaximumSize() {
-          return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
-        }
-      };
-      line.setOpaque(true);
-      line.setBackground(CARD);
-      line.setBorder(
-          BorderFactory.createCompoundBorder(
-              BorderFactory.createLineBorder(RULE),
-              BorderFactory.createEmptyBorder(11, 14, 11, 14)));
+      Card line = new Card(CARD, RULE, 14, 18);
+      line.setLayout(new BorderLayout(16, 0));
       Col names = new Col();
-      names.put(label(m.name(), 16, Font.BOLD, INK));
+      names.put(label(m.name(), 15, Font.BOLD, INK));
       String source = m.source().equals("DEMO") ? "Demo menu" : m.source().isBlank() ? "Source unknown" : m.source();
-      names.gap(2);
+      names.gap(3);
       names.put(note(m.outlet() + "  ·  " + pretty(m.category()) + "  ·  " + pretty(m.tags()) + "  ·  " + source));
       line.add(names);
       Col price = new Col();
-      JLabel amount = label(m.price() < 0 ? "Price unavailable" : rm(m.price()), 16, Font.BOLD, INK);
+      JLabel amount = label(m.price() < 0 ? "Price unavailable" : rm(m.price()), 15, Font.BOLD, INK);
       amount.setHorizontalAlignment(SwingConstants.RIGHT);
-      price.put(amount);
+      amount.setAlignmentX(Component.RIGHT_ALIGNMENT);
+      price.add(amount);
       if (m.price() >= 0) {
         long gap = b.cap() - m.price();
-        JLabel vs = label(gap == 0 ? "At cap" : rm(gap) + " under cap", 13, MUTED);
-        price.gap(2);
-        price.put(vs);
+        price.add(Box.createVerticalStrut(4));
+        Pill vs = pill(gap == 0 ? "At cap" : rm(gap) + " under cap", Tone.OK);
+        vs.setAlignmentX(Component.RIGHT_ALIGNMENT);
+        price.add(vs);
       }
-      price.gap(2);
-      price.put(label(m.verified() ? "Open " + m.intervalAt(r.arrival()) : "Hours unverified", 13, MUTED));
-      for (Component c : price.getComponents())
-        if (c instanceof JLabel l) l.setAlignmentX(Component.RIGHT_ALIGNMENT);
+      price.add(Box.createVerticalStrut(4));
+      Pill hours =
+          m.verified()
+              ? pill("Open " + m.intervalAt(r.arrival()), Tone.OK)
+              : pill("Hours unverified", Tone.WARN);
+      hours.setAlignmentX(Component.RIGHT_ALIGNMENT);
+      price.add(hours);
       line.add(price, BorderLayout.EAST);
       page.put(line);
       page.gap(6);

@@ -11,7 +11,7 @@ import javax.swing.border.*;
 
 /** The "Budget details" popup: one compact page, no scroll bar. */
 final class Details {
-  private static final int WIDTH = 720;
+  private static final int WIDTH = 680;
 
   private Details() {}
 

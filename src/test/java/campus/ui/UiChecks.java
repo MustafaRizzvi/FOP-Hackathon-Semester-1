@@ -1,6 +1,7 @@
 package campus.ui;
 
 import campus.ai.ChatInterpreter;
+import campus.io.StorageException;
 import campus.io.Store;
 import campus.model.*;
 import campus.service.LedgerService;
@@ -273,6 +274,9 @@ public final class UiChecks {
     SwingUtilities.invokeAndWait(Theme::install);
     try {
       december();
+      onboarding();
+      logo();
+      looks();
       stateEmptySchedule();
       stateZeroBudget();
       stateExpiredDate();
@@ -344,6 +348,9 @@ public final class UiChecks {
     check(!finder.contains("Chicken rice") && !finder.contains("Tofu noodles"), "omnivore and closed outlets are absent");
     check(finder.contains("Demo menu"), "rows carry the Demo menu label");
     check(finder.contains("Budget details") && finder.contains("Log expense"), "Budget details and Log expense are in reach");
+    check(((JLabel) find("top.status")).getText().equals("RM 32.00 left"), "the top bar shows RM 32.00 left");
+    check(find("finder.hero") != null && find("finder.trip") != null, "the finder has a hero banner with a trip pill");
+    check(((JLabel) find("finder.trip")).getText().contains("11:25") && ((JLabel) find("finder.trip")).getText().contains("12:00"), "the trip pill reads departure to arrival");
     shot(d, "04-finder");
     noSideways("finder");
     accessibility("finder", d);
@@ -405,6 +412,7 @@ public final class UiChecks {
     clickText(receipt, "Done");
     awaitGone("Receipt T003");
     check(e.service.budget().cap() == 783, "ledger now caps the next lunch at RM 7.83");
+    check(((JLabel) find("top.status")).getText().equals("RM 23.50 left"), "the top bar updates to RM 23.50 left after the receipt");
 
     // --- AI failure falls back to manual review with a visible error
     setText("chat.input", "I bought lunch for 5 dollars");
@@ -433,7 +441,7 @@ public final class UiChecks {
     settle();
     check(d.currentPage() == Desk.LEDGER, "Month ledger opens");
     String ledger = screenTexts();
-    check(ledger.contains("Original food target") && ledger.contains("Actual food spending") && ledger.contains("Variance"), "ledger shows target, actual food and variance");
+    check(ledger.contains("Original Food Target") && ledger.contains("Actual Food Spending") && ledger.contains("Signed Variance") && ledger.contains("Total Monthly Actuals"), "ledger shows four summary cards: target, actual food, signed variance, monthly total");
     shot(d, "14-ledger");
     noSideways("ledger");
     accessibility("ledger", d);
@@ -492,7 +500,321 @@ public final class UiChecks {
 
   static void page(Env e, int index) throws Exception {
     Desk d = e.desk;
-    edt(() -> d.showPage(index));
+    edt(() -> { if (d.settingUp()) d.finishSetup(); d.showPage(index); });
+  }
+
+
+  // ------------------------------------------------------------ onboarding
+
+  static String stepText() {
+    Component c = find("onb.step");
+    return c == null ? "" : ((JLabel) c).getText();
+  }
+
+  static String fieldFlag(String name) {
+    Component c = find(name);
+    return c == null ? "missing" : c.getAccessibleContext().getAccessibleDescription();
+  }
+
+  static int snapshots(Path dir) throws Exception {
+    try (var files = Files.list(dir)) {
+      return (int) files.filter(f -> f.toString().endsWith(".txt")).count();
+    }
+  }
+
+  /** Stands in for what Main will supply: clears the month files and returns a fresh ledger. */
+  static ResetHandler resetFor(Env e, int[] calls, int[] failures) {
+    return () -> {
+      calls[0]++;
+      if (failures[0] > 0) {
+        failures[0]--;
+        throw new StorageException("The data folder is locked.", null);
+      }
+      try {
+        e.store.close();
+        for (Path f : Files.list(e.dir).toList()) if (f.toString().endsWith(".txt")) Files.delete(f);
+        e.store = new Store(e.dir);
+        e.service = new LedgerService(clock(LocalDate.of(2026, 12, 1)), e.store);
+        return e.service;
+      } catch (java.io.IOException ex) {
+        throw new StorageException(ex.getMessage(), ex);
+      }
+    };
+  }
+
+  static void onboarding() throws Exception {
+    System.out.println("Profile setup");
+    Path dir = Files.createTempDirectory("ui-onb");
+    Env e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, dir);
+    Desk d = e.desk;
+    check(d.settingUp(), "a first run without a plan opens the setup flow");
+    check(find("nav.0") == null || !find("nav.0").isShowing(), "the top navigation is hidden during setup");
+    check(find("top.user") == null, "no profile chip is shown before a profile exists");
+    check(stepText().equals("Step 1 of 3"), "setup has three steps");
+    check(find("onb.name") != null && find("onb.age") != null && find("onb.campus") != null, "Step 1 asks for display name, age and campus");
+    check(find("onb.email") == null && find("onb.password") == null && find("onb.confirm") == null && find("onb.mode.signin") == null, "no email, password or sign-in controls exist");
+    String first = screenTexts();
+    check(!first.toLowerCase().contains("password") && !first.toLowerCase().contains("email") && !first.toLowerCase().contains("sign in") && !first.toLowerCase().contains("account"), "no account wording appears on Step 1 apart from saying there is none");
+    check(((AbstractButton) find("onb.demo")).getText().equals("Load Demo Profile (Aina)"), "a Load Demo Profile (Aina) button is offered");
+    shot(d, "30-onboarding-profile");
+    noSideways("onboarding profile");
+    accessibility("onboarding profile", d);
+    tabOrder("onboarding profile", d, "onb.name", "onb.age", "onb.campus", "onb.demo");
+
+    // validation
+    click("onb.next");
+    settle();
+    check(fieldFlag("onb.name") != null && fieldFlag("onb.age") == null, "a blank name is marked on Display name only");
+    check(stepText().equals("Step 1 of 3"), "Step 1 will not advance without a name");
+    setText("onb.name", "Aina");
+    setText("onb.age", "twenty");
+    click("onb.next");
+    settle();
+    check(fieldFlag("onb.age") != null && fieldFlag("onb.name") == null, "a non-numeric age is marked on Age");
+    shot(d, "31-onboarding-validation-error");
+    setText("onb.age", "20");
+    setText("onb.campus", "Universiti Malaya");
+    click("onb.next");
+    settle();
+    check(stepText().equals("Step 2 of 3"), "a valid profile advances to Step 2");
+    check(d.profile() != null && d.profile().name().equals("Aina") && d.profile().age().equals("20") && d.profile().campus().equals("Universiti Malaya"), "the profile is kept for the session");
+
+    // step 2: commitments
+    shot(d, "33-onboarding-commitments");
+    noSideways("onboarding commitments");
+    accessibility("onboarding commitments", d);
+    click("onb.next");
+    settle();
+    check(find("plan.allowance").getAccessibleContext().getAccessibleDescription() != null, "blank allowance is marked on Step 2");
+    check(stepText().equals("Step 2 of 3"), "Step 2 will not advance while fields are invalid");
+    shot(d, "34-onboarding-commitments-errors");
+    setText("plan.allowance", "360.00");
+    setText("plan.rent", "300.00");
+    setText("plan.commute", "28.00");
+    setText("plan.minutes", "35");
+    click("onb.next");
+    settle();
+    check(stepText().equals("Step 3 of 3"), "valid commitments advance to Step 3");
+    check(((AbstractButton) find("onb.next")).getText().equals("Start Planning →"), "the last step's action reads Start Planning");
+    String sum = screenTexts();
+    check(sum.contains("Aina") && sum.contains("Universiti Malaya"), "summary shows the student's name and campus");
+    check(sum.contains("RM 360.00 − RM 300.00 − RM 28.00 = RM 32.00 for food"), "summary shows the food budget");
+    for (int day : new int[] {1, 8, 15, 22}) click("plan.day." + day);
+    settle();
+    check(screenTexts().contains("4 lunches at RM 8.00 each"), "summary updates when lunch dates are chosen");
+    check(screenTexts().contains("Any category"), "summary lists the meal preferences");
+    shot(d, "35-onboarding-meals-summary");
+    noSideways("onboarding meals");
+    accessibility("onboarding meals", d);
+    click("onb.back");
+    settle();
+    check(stepText().equals("Step 2 of 3") && ((JTextField) find("plan.allowance")).getText().equals("360.00"), "Back keeps what was entered");
+    click("onb.back");
+    settle();
+    check(((JTextField) find("onb.name")).getText().equals("Aina"), "Back to Step 1 keeps the name");
+    click("onb.next");
+    settle();
+    click("onb.next");
+    settle();
+
+    // finish: explicit lock, then the dashboard
+    click("onb.next");
+    Window lock = await("Review monthly plan");
+    check(texts(lock).contains("cannot be changed"), "Start Planning shows the lock confirmation");
+    later(((AbstractButton) find(lock, "plan.save"))::doClick);
+    awaitGone("Review monthly plan");
+    check(e.service.data() != null && !d.settingUp(), "Start Planning saves the plan and opens the dashboard");
+    check(d.currentPage() == Desk.FINDER, "the dashboard opens on the Lunch finder");
+    check(((AbstractButton) find("top.user")).getText().equals("A  ·  Aina"), "the top bar shows the profile chip (initial and first name)");
+    check(((JLabel) find("top.status")).getText().equals("RM 32.00 left"), "the top bar shows the live food budget after setup");
+    shot(d, "36-dashboard-with-profile");
+    noSideways("finder with profile");
+
+    // profile menu
+    click("top.user");
+    settle();
+    int items = 0;
+    for (Component c : d.userMenu().getComponents()) if (c instanceof JMenuItem) items++;
+    check(items == 2 && find("top.profile") != null && find("top.reset") != null, "the chip menu has exactly Profile and Reset Demo Profile");
+    check(find("top.signout") == null && find("top.signin") == null, "there is no sign-out or sign-in");
+    check(((AbstractButton) find("top.reset")).getText().equals("Reset Demo Profile"), "the reset action is labelled Reset Demo Profile");
+    shot(d.userMenu(), "36b-profile-menu");
+    click("top.profile");
+    Window prof = await("Profile");
+    check(texts(prof).contains("Aina") && texts(prof).contains("20") && texts(prof).contains("Universiti Malaya"), "Profile shows name, age and campus");
+    shot(prof, "36c-profile-dialog");
+    clickText(prof, "Close");
+    awaitGone("Profile");
+
+    // reset: cancel, storage failure, retry, success
+    int[] calls = {0}, fails = {0};
+    final Env env1 = e;
+    edt(() -> d.useResetHandler(resetFor(env1, calls, fails)));
+    click("top.user");
+    settle();
+    click("top.reset");
+    Window ask = await("Reset demo profile?");
+    check(texts(ask).contains("This will clear your current profile, monthly plan, and local ledger entries, and return to the initial setup screen."), "the confirmation explains what will be cleared");
+    check(texts(ask).contains("Cancel") && texts(ask).contains("Reset & Restart"), "the confirmation offers Cancel and Reset & Restart");
+    check(((JDialog) ask).getRootPane().getDefaultButton().getText().equals("Cancel"), "Enter chooses Cancel, not the destructive button");
+    shot(ask, "38-reset-confirm");
+    clickText(ask, "Cancel");
+    awaitGone("Reset demo profile?");
+    check(calls[0] == 0 && !d.settingUp() && e.service.data() != null && snapshots(dir) > 0, "Cancel clears nothing and stays on the dashboard");
+
+    fails[0] = 1;
+    click("top.user");
+    settle();
+    click("top.reset");
+    ask = await("Reset demo profile?");
+    clickText(ask, "Reset & Restart");
+    Window bad = await("Could not reset");
+    check(texts(bad).contains("The data folder is locked.") && texts(bad).contains("Nothing was changed"), "a failed reset says why and that nothing changed");
+    shot(bad, "39-reset-failed");
+    clickText(bad, "Cancel");
+    awaitGone("Could not reset");
+    check(calls[0] == 1 && !d.settingUp() && snapshots(dir) > 0 && e.service.data() != null, "after a failed reset the data is intact and the dashboard stays");
+
+    fails[0] = 1;
+    click("top.user");
+    settle();
+    click("top.reset");
+    ask = await("Reset demo profile?");
+    clickText(ask, "Reset & Restart");
+    bad = await("Could not reset");
+    clickText(bad, "Retry");
+    awaitGone("Could not reset");
+    settle();
+    check(calls[0] == 3, "Retry runs the handler again");
+    check(d.settingUp() && stepText().equals("Step 1 of 3"), "a successful reset returns to Step 1 of the setup");
+    check(((JTextField) find("onb.name")).getText().isEmpty() && ((JTextField) find("onb.campus")).getText().isEmpty(), "the setup form is empty after a reset");
+    check(snapshots(dir) == 0 && d.service == e.service && d.service.data() == null, "the plan and ledger are gone and the new ledger is in use");
+    check(d.profile() == null && find("top.user") == null && find("top.status") == null, "the profile chip and budget pill are gone");
+    shot(d, "40-after-reset");
+    close(e);
+
+    System.out.println("Demo profile button");
+    dir = Files.createTempDirectory("ui-onb3");
+    e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, dir);
+    click("onb.demo");
+    settle();
+    check(stepText().equals("Step 2 of 3") && ((JTextField) find("plan.allowance")).getText().equals("360.00"), "the demo button prefills Aina's December and moves to Step 2");
+    check(e.desk.profile() != null && e.desk.profile().name().equals("Aina") && e.desk.profile().campus().equals("Universiti Malaya"), "the demo button sets Aina's profile");
+    close(e);
+
+    System.out.println("Reset without a handler");
+    dir = Files.createTempDirectory("ui-onb4");
+    e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, dir);
+    saveDirect(e, 36000, 30000, 2800, LocalDate.of(2026, 12, 1));
+    final Desk d4 = e.desk;
+    edt(() -> d4.setProfile(new Desk.Profile("Aina", "", "")));
+    page(e, Desk.FINDER);
+    settle();
+    click("top.user");
+    settle();
+    click("top.reset");
+    ask = await("Reset demo profile?");
+    clickText(ask, "Reset & Restart");
+    Window none = await("Reset is not connected");
+    check(texts(none).contains("nothing was cleared"), "without a handler the app says nothing was cleared");
+    clickText(none, "Close");
+    awaitGone("Reset is not connected");
+    check(!d4.settingUp() && e.service.data() != null, "without a handler nothing changes");
+    close(e);
+
+    System.out.println("Restart with a saved plan");
+    Path again = Files.createTempDirectory("ui-onb5");
+    e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, again);
+    saveDirect(e, 36000, 30000, 2800, LocalDate.of(2026, 12, 1));
+    close(e);
+    e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, again);
+    check(!e.desk.settingUp() && e.desk.currentPage() == Desk.FINDER, "an existing plan skips setup");
+    check(((AbstractButton) find("top.user")).getText().equals("S  ·  Student"), "without a stored name the chip reads Student");
+    close(e);
+  }
+
+  static BufferedImage paint(JComponent c, int w, int h) {
+    c.setSize(w, h);
+    c.doLayout();
+    BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+    Graphics2D g = img.createGraphics();
+    c.paint(g);
+    g.dispose();
+    return img;
+  }
+
+  static boolean near(int rgb, int r, int g, int b, int tol) {
+    return Math.abs(((rgb >> 16) & 255) - r) <= tol && Math.abs(((rgb >> 8) & 255) - g) <= tol && Math.abs((rgb & 255) - b) <= tol;
+  }
+
+  static int inked(BufferedImage img) {
+    int n = 0;
+    for (int y = 0; y < img.getHeight(); y++) for (int x = 0; x < img.getWidth(); x++) if ((img.getRGB(x, y) >>> 24) > 40) n++;
+    return n;
+  }
+
+  static void logo() throws Exception {
+    System.out.println("Logo and header");
+    LogoView real = new LogoView();
+    check(real.usingImage(), "the real img-logo-UM.png is found in src/main/resources/campus/ui");
+    Dimension size = real.getPreferredSize();
+    check(size.height == 28 && Math.abs(size.width - Math.round(1193 * 28.0 / 375)) <= 1, "the logo is 28px tall and keeps its aspect ratio (" + size.width + "x" + size.height + ")");
+    check(inked(paint(real, size.width, size.height)) > 400, "the logo paints visible pixels");
+    LogoView crest = new LogoView(null);
+    check(!crest.usingImage() && inked(paint(crest, crest.getPreferredSize().width, crest.getPreferredSize().height)) > 300, "a painted UM crest stands in when the file is missing");
+    check(crest.getPreferredSize().height == 28, "the fallback crest is also 28px tall");
+
+    Path dir = Files.createTempDirectory("ui-logo");
+    Env e = open(LocalDate.of(2026, 12, 1), rehearsal(), true, dir);
+    Desk d = e.desk;
+    Component logo = find("top.logo"), divider = find("top.divider");
+    check(logo != null && divider != null, "the header shows the logo and a divider");
+    Component[] brand = new Component[1];
+    collect(d.getRootPane(), c -> { if (c instanceof JLabel l && "Lunch Ledger".equals(l.getText())) brand[0] = c; });
+    Point pl = SwingUtilities.convertPoint(logo, 0, 0, d.getRootPane()), pd = SwingUtilities.convertPoint(divider, 0, 0, d.getRootPane()), pb = SwingUtilities.convertPoint(brand[0], 0, 0, d.getRootPane());
+    check(pb.x + brand[0].getWidth() <= pd.x && pd.x + 1 <= pl.x, "the logo sits to the right of Lunch Ledger, after the divider");
+    check(divider.getWidth() == 1, "the divider is 1px wide");
+    check(pl.y >= 0 && pl.y + logo.getHeight() <= 64, "the logo fits inside the 64px bar");
+    check(logo.getAccessibleContext().getAccessibleName().equals("Universiti Malaya"), "the logo has an accessible name");
+    shot(d, "41-header-logo");
+    close(e);
+  }
+
+  static void looks() throws Exception {
+    System.out.println("Light fintech painting");
+    Style.Card card = new Style.Card(Style.CARD, Style.RULE, 20, 22, true);
+    BufferedImage c = paint(card, 200, 100);
+    check((c.getRGB(3, 50) >>> 24) > 0 && (c.getRGB(3, 50) >>> 24) < 60, "a floating card paints a soft shadow around its body");
+    check(near(c.getRGB(100, 50), 255, 255, 255, 2), "the card body is pure white");
+    Style.HeroCard hero = new Style.HeroCard(20, 24);
+    BufferedImage h = paint(hero, 400, 160);
+    int tl = (h.getRGB(30, 30) >> 16) & 255, br = (h.getRGB(360, 130) >> 16) & 255;
+    check(tl > br + 15, "the hero card fades diagonally from white to sky blue");
+    Style.DayBtn today = new Style.DayBtn(7, true), sel = new Style.DayBtn(8, false);
+    sel.setSelected(true);
+    BufferedImage t = paint(today, 32, 38);
+    boolean ring = false;
+    for (int y = 0; y < 38; y++) ring |= near(t.getRGB(16, y), 0x0E, 0xA5, 0xE9, 40);
+    check(ring, "today is drawn with a cyan circle");
+    BufferedImage s = paint(sel, 32, 38);
+    check(near(s.getRGB(16, 4), 0xE8, 0xF6, 0xFC, 6), "a selected lunch date has a soft ice-blue fill");
+    Style.Chip chip = new Style.Chip("Rice");
+    chip.setSelected(true);
+    BufferedImage ch = paint(chip, 80, 34);
+    check(near(ch.getRGB(8, 17), 0x0E, 0xA5, 0xE9, 20), "a selected chip is sky-cyan");
+    // outlines sit inside the bounds, so no clip can shave the top or bottom arc
+    Style.Btn outline = new Style.Btn("Enter manually", Style.Kind.SECONDARY, null);
+    BufferedImage ob = paint(outline, 150, 36);
+    int mid = 75;
+    check((ob.getRGB(mid, 1) >>> 24) > 100 && (ob.getRGB(mid, 34) >>> 24) > 100, "a pill outline is drawn one pixel inside its top and bottom edges");
+    int edge = ob.getRGB(mid, 0) >>> 24;
+    check(edge > 20 && edge < 200, "the stroke straddles rows 0 and 1 (partial coverage on the outer row), so the full arc is inside the bounds");
+    Style.Pill badge = new Style.Pill("On plan", Style.Tone.OK);
+    BufferedImage pb = paint(badge, 80, 26);
+    check((pb.getRGB(40, 1) >>> 24) > 100 && (pb.getRGB(40, 24) >>> 24) > 100, "a status badge keeps its full top and bottom arcs");
+    check("lcd_hrgb".equals(System.getProperty("awt.useSystemAAFontSettings")), "LCD text anti-aliasing is requested");
+    Style.Btn primary = new Style.Btn("Go", Style.Kind.PRIMARY, null);
+    check(near(paint(primary, 90, 40).getRGB(10, 20), 0x0E, 0xA5, 0xE9, 6), "the primary pill button is sky-cyan");
   }
 
   static boolean anyShowing(String prefix) {

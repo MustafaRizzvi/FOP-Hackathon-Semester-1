@@ -29,21 +29,22 @@ final class LedgerPane extends JPanel {
     filter = desk.ledgerFilter;
     setOpaque(false);
     setLayout(new BorderLayout());
-    page.setBorder(new EmptyBorder(4, 28, 24, 28));
+    page.setBorder(new EmptyBorder(8, 32, 24, 32));
 
-    // Food target, actual food and the signed variance, as the spec asks.
+    // Food target, actual food, the signed variance and the month's total.
     long variance = b.target() - b.food();
-    Grid top = grid(3, 12);
-    top.add(metric("Original food target", rm(b.target()), "Locked when the plan was saved.", INK));
-    top.add(metric("Actual food spending", rm(b.food()), "Latest revision of each food receipt.", INK));
+    Grid top = adaptiveGrid(4, 232, 14);
+    top.add(metric("Original Food Target", rm(b.target()), "Locked when the plan was saved.", INK));
+    top.add(metric("Actual Food Spending", rm(b.food()), "Latest revision of each food receipt.", INK));
     top.add(
         metric(
-            "Variance (target − food)",
+            "Signed Variance",
             signed(variance),
             variance > 0
-                ? "Under the food target."
-                : variance < 0 ? "Over the food target." : "Exactly on target.",
-            variance < 0 ? BAD : ACCENT));
+                ? "Target minus food: under the target."
+                : variance < 0 ? "Target minus food: over the target." : "Target minus food: exactly on target.",
+            variance < 0 ? BAD : variance > 0 ? Theme.OK_FG : INK));
+    top.add(metric("Total Monthly Actuals", rm(b.actual()), "Food + rent + transport + other.", INK));
     page.put(top);
     page.gap(16);
 
@@ -113,22 +114,13 @@ final class LedgerPane extends JPanel {
             (total ? "All receipts" : pretty(c.name()) + " receipts") + ", total " + rm(actual));
     open.setToolTipText(total ? "Show all receipts" : "Show " + pretty(c.name()).toLowerCase() + " receipts");
     g.add(open, cell(2, row));
-    String text;
-    Color color = INK;
-    if (unpaid) {
-      text = "Not paid yet";
-      color = MUTED;
-    } else if (c == Category.OTHER) {
-      text = actual == 0 ? "—" : "No plan";
-      color = MUTED;
-    } else if (diff == 0) text = "On plan";
-    else {
-      text = rm(Math.abs(diff)) + (diff > 0 ? " under" : " over");
-      color = diff < 0 ? BAD : INK;
-    }
-    JLabel dl = label(text, 14, total ? Font.BOLD : Font.PLAIN, color);
-    dl.setHorizontalAlignment(SwingConstants.RIGHT);
-    g.add(dl, cell(3, row));
+    JComponent diffCell;
+    if (unpaid) diffCell = pill("Not paid yet", Tone.NEUTRAL);
+    else if (c == Category.OTHER) diffCell = label(actual == 0 ? "—" : "No plan", 14, MUTED);
+    else if (diff == 0) diffCell = pill("On plan", Tone.OK);
+    else diffCell = pill(rm(Math.abs(diff)) + (diff > 0 ? " under" : " over"), diff > 0 ? Tone.OK : Tone.BAD);
+    GridBagConstraints dc = cell(3, row);
+    g.add(diffCell, dc);
   }
 
   private void select(Category c) {
@@ -152,12 +144,14 @@ final class LedgerPane extends JPanel {
       }
     }
     receipts.put(title("Receipts"));
-    receipts.gap(10);
+    receipts.gap(8);
     Btn[] chips = new Btn[5];
     Grid row = grid(5, 8);
     for (int i = 0; i < chips.length; i++) {
       final Category c = i == 0 ? null : Category.values()[i - 1];
       chips[i] = secondary(c == null ? "All" : pretty(c.name()), () -> select(c));
+      chips[i].putClientProperty("pill36", Boolean.TRUE);
+      chips[i].setBorder(new EmptyBorder(6, 16, 6, 16));
       chips[i].setCurrent(c == only);
       chips[i].setName("ledger.filter." + (c == null ? "ALL" : c.name()));
       row.add(chips[i]);

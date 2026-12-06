@@ -21,7 +21,7 @@ final class ReviewDialog extends JDialog {
   private final int part, parts;
   private final Input amount, date, description;
   private final Field amountF, dateF, descriptionF, categoryF;
-  private final JComboBox<Object> category = new JComboBox<>();
+  private final JComboBox<Object> category = combo(new JComboBox<>());
   private final JCheckBox claim = check("");
   private final Wrap claimHelp = new Wrap("", 13, Font.PLAIN, MUTED);
   private final Banner problem = new Banner(true);
@@ -73,15 +73,7 @@ final class ReviewDialog extends JDialog {
     descriptionF = new Field("Description", description);
     category.addItem(PLACEHOLDER);
     for (Category c : Category.values()) category.addItem(c);
-    category.setRenderer(
-        new DefaultListCellRenderer() {
-          @Override
-          public Component getListCellRendererComponent(
-              JList<?> l, Object v, int i, boolean sel, boolean foc) {
-            return super.getListCellRendererComponent(
-                l, v instanceof Category c ? pretty(c.name()) : v, i, sel, foc);
-          }
-        });
+    category.setRenderer(new ComboRenderer(v -> v instanceof Category c ? pretty(c.name()) : String.valueOf(v)));
     category.setSelectedItem(draft.category() == null ? PLACEHOLDER : draft.category());
     categoryF = new Field("Category", category);
 
@@ -247,6 +239,7 @@ final class ReviewDialog extends JDialog {
             ReviewDialog.this.saved = true;
             ReviewDialog.this.result = receipt[0];
             dispose();
+            desk.refreshHeader();
             Dialogs.receipt(desk, receipt[0], before, desk.service.budget(), part, parts);
           }
 

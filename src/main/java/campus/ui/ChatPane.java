@@ -27,7 +27,7 @@ final class ChatPane extends JPanel {
     this.desk = desk;
     setOpaque(false);
     setLayout(new BorderLayout());
-    transcript.setBorder(new EmptyBorder(4, 28, 16, 28));
+    transcript.setBorder(new EmptyBorder(0, 32, 16, 32));
     transcript.startAtTop = false;
     scroller = scroll(transcript);
     add(scroller);
@@ -73,7 +73,7 @@ final class ChatPane extends JPanel {
     composer.setOpaque(true);
     composer.setBackground(CARD);
     composer.setBorder(
-        new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 28, 14, 28)));
+        new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 32, 14, 32)));
     JPanel head = new JPanel(new BorderLayout());
     head.setOpaque(false);
     head.add(caption("YOUR MESSAGE"), BorderLayout.WEST);
@@ -86,7 +86,9 @@ final class ChatPane extends JPanel {
     composer.gap(6);
     composer.put(wrapInput());
     composer.gap(10);
-    composer.put(buttons(send, manual, cancel));
+    JPanel actions = buttons(send, manual, cancel);
+    actions.setBorder(new EmptyBorder(4, 0, 4, 0));
+    composer.put(actions);
     composer.gap(6);
     composer.put(status);
     add(composer, BorderLayout.SOUTH);
@@ -96,8 +98,7 @@ final class ChatPane extends JPanel {
 
   private static Border inputBorder(boolean focus) {
     int t = focus ? 2 : 1;
-    return new CompoundBorder(
-        new LineBorder(focus ? ACCENT : RULE, t), new EmptyBorder(9 - t, 12 - t, 9 - t, 12 - t));
+    return new RoundBorder(focus ? ACCENT : RULE, 8, t, new Insets(10 - t, 13 - t, 10 - t, 13 - t));
   }
 
   private JComponent wrapInput() {
@@ -117,14 +118,9 @@ final class ChatPane extends JPanel {
   // ---------------------------------------------------------------- transcript
 
   private Col bubble(String who, Color accent) {
-    Col c = new Col();
-    c.setOpaque(true);
-    c.setBackground(CARD);
-    c.setBorder(
-        new CompoundBorder(
-            new MatteBorder(0, 4, 0, 0, accent),
-            new CompoundBorder(new LineBorder(RULE), new EmptyBorder(11, 14, 12, 16))));
-    c.put(label(who, 12, Font.BOLD, accent == BAD ? BAD : MUTED));
+    boolean bad = accent == BAD;
+    Col c = new Card(bad ? Theme.BAD_BG : CARD, bad ? Theme.BAD_LINE : RULE, 14, 18);
+    c.put(label(who, 12, Font.BOLD, bad ? BAD : MUTED));
     c.gap(4);
     return c;
   }
@@ -151,16 +147,18 @@ final class ChatPane extends JPanel {
         body(
             "Tell me what you spent, in your own words. I turn it into a draft for you to check;"
                 + " nothing is saved until you confirm it. Try one of these:"));
-    c.gap(6);
-    for (String example :
-        new String[] {
-          "I spent RM 8.50 on lunch at the canteen.",
-          "Lunch and bus fare came to RM 12.",
-          "I paid RM 300 for rent.",
-          "I paid RM 28 for a bus pass."
-        }) {
-      Btn b =
-          link(
+    c.gap(10);
+    String[] examples = {
+      "I spent RM 8.50 on lunch at the canteen.",
+      "Lunch and bus fare came to RM 12.",
+      "I paid RM 300 for rent.",
+      "I paid RM 28 for a bus pass."
+    };
+    Btn[] prompts = new Btn[examples.length];
+    for (int i = 0; i < examples.length; i++) {
+      final String example = examples[i];
+      prompts[i] =
+          secondary(
               example,
               () -> {
                 if (pending == null && worker == null) {
@@ -168,10 +166,9 @@ final class ChatPane extends JPanel {
                   input.requestFocusInWindow();
                 }
               });
-      b.setName("chat.example");
-      b.setAlignmentX(Component.LEFT_ALIGNMENT);
-      c.put(b);
+      prompts[i].setName("chat.example");
     }
+    c.put(wrap(prompts));
     post(c);
   }
 

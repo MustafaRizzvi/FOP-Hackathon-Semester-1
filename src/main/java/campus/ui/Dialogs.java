@@ -72,6 +72,15 @@ final class Dialogs {
   // ---------------------------------------------------------------- confirm
 
   static boolean confirm(Component parent, String title, String message, String yes, String no) {
+    return confirm(parent, title, message, yes, no, true);
+  }
+
+  /** For actions that cannot be undone: Enter chooses the safe button, not the destructive one. */
+  static boolean confirmDestructive(Component parent, String title, String message, String yes, String no) {
+    return confirm(parent, title, message, yes, no, false);
+  }
+
+  private static boolean confirm(Component parent, String title, String message, String yes, String no, boolean yesDefault) {
     JDialog d = make(parent, title);
     boolean[] result = new boolean[1];
     Col body = new Col();
@@ -90,7 +99,7 @@ final class Dialogs {
     d.setLayout(new BorderLayout());
     d.add(body);
     d.add(footer(no2, yes2), BorderLayout.SOUTH);
-    d.getRootPane().setDefaultButton(yes2);
+    d.getRootPane().setDefaultButton(yesDefault ? yes2 : no2);
     d.setSize(470, 240);
     for (int i = 0; i < 3; i++) {
       invalidateTree(d.getContentPane());
@@ -102,6 +111,15 @@ final class Dialogs {
     d.setLocationRelativeTo(parent);
     d.setVisible(true);
     return result[0];
+  }
+
+  /** A short read-only message with a Close button. */
+  static void info(Component parent, String title, String message) {
+    Col c = new Col();
+    c.put(label(title, 20, Font.BOLD, INK));
+    c.gap(10);
+    c.put(new Wrap(message, 14, Font.PLAIN, INK));
+    show(parent, title, c, 420, "Close");
   }
 
   // ---------------------------------------------------------------- key/value rows
@@ -153,7 +171,6 @@ final class Dialogs {
     return s;
   }
 
-
   // ---------------------------------------------------------------- receipt
 
   /** Shown only after the ledger has committed the receipt. */
@@ -200,7 +217,7 @@ final class Dialogs {
     }
     if (!line.isEmpty()) {
       c.gap(10);
-      c.put(new Wrap(line, 14, Font.BOLD, ACCENT));
+      c.put(new Wrap(line, 14, Font.BOLD, line.contains(" over ") ? BAD : Theme.OK_FG));
     }
     c.gap(16);
     Grid g = grid(2, 10);
