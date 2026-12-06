@@ -70,7 +70,7 @@ public final class Plan {
       throw new ValidationException(field, "Amount outside the accepted range.");
   }
 
-  private static void validateList(String csv, String field) throws ValidationException {
+  public static void validateList(String csv, String field) throws ValidationException {
     if (csv == null || !csv.matches("[A-Z][A-Z0-9_]*(,[A-Z][A-Z0-9_]*)*"))
       throw new ValidationException(field, "Choose Any or one or more preferences.");
     String[] values = csv.split(",");

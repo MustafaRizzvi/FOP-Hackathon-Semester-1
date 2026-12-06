@@ -8,27 +8,37 @@ public final class LedgerService {
   public static final ZoneId KL = ZoneId.of("Asia/Kuala_Lumpur");
   private final Clock clock;
   private final Store store;
+  private final YearMonth sessionMonth;
   private MonthData data;
+  private boolean active = true;
 
   public LedgerService(Clock clock, Store store) throws StorageException {
+    this(clock, store, null);
+  }
+
+  LedgerService(Clock clock, Store store, YearMonth sessionMonth) throws StorageException {
     this.clock = clock.withZone(KL);
     this.store = store;
-    data = store.load(YearMonth.from(today()));
+    this.sessionMonth = sessionMonth;
+    data = store.load(sessionMonth == null ? YearMonth.from(today()) : sessionMonth);
   }
 
   public LocalDate today() {
     return LocalDate.now(clock);
   }
 
-  public MonthData data() {
-    return data;
+  public synchronized MonthData data() {
+    requireActive();
+    return sessionMonth == null || data == null ? data : data.copy();
   }
 
-  public BudgetService.Budget budget() {
+  public synchronized BudgetService.Budget budget() {
+    requireActive();
     return BudgetService.calculate(data, today());
   }
 
   public synchronized void savePlan(Plan plan) throws ValidationException, StorageException {
+    requireActive();
     if (data != null) throw new ValidationException("Plan", "The original plan is locked.");
     if (!plan.month.equals(YearMonth.from(today())))
       throw new ValidationException("Dates", "Reopen Plan for the current month.");
@@ -41,16 +51,21 @@ public final class LedgerService {
   }
 
   public synchronized void acknowledge() throws ValidationException, StorageException {
+    requireActive();
     MonthData candidate = data.copy();
     candidate.plan = candidate.plan.acknowledge();
     publish(candidate);
   }
 
-  public Review review(Expense base) {
+  public synchronized Review review(Expense base) {
+    requireActive();
+    if (sessionMonth != null && base != null && !owns(base))
+      throw new IllegalArgumentException("The receipt is outside this ledger.");
     return new Review(this, data.plan.month, base, null, null);
   }
 
-  public Review splitReview(long amount, Category category) {
+  public synchronized Review splitReview(long amount, Category category) {
+    requireActive();
     return new Review(this, data.plan.month, null, amount, category);
   }
 
@@ -62,6 +77,7 @@ public final class LedgerService {
       String rawDescription,
       boolean claim)
       throws ValidationException, StorageException {
+    requireActive();
     if (token == null || token.owner != this || token.used || !token.month.equals(data.plan.month))
       throw new ValidationException("Review", "This review is closed. Open a new review.");
     if (!data.plan.month.equals(YearMonth.from(today())))
@@ -92,6 +108,22 @@ public final class LedgerService {
     publish(candidate);
     token.used = true;
     return e;
+  }
+
+  synchronized void requireActive() {
+    if (!active || sessionMonth != null && !sessionMonth.equals(YearMonth.from(today())))
+      throw new IllegalStateException("This ledger session has ended.");
+  }
+
+  synchronized void invalidate() {
+    active = false;
+    data = null;
+  }
+
+  private boolean owns(Expense expense) {
+    if (data != null)
+      for (int i = 0; i < data.revisionCount(); i++) if (data.row(i) == expense) return true;
+    return false;
   }
 
   public static Expense validated(

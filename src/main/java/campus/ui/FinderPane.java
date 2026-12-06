@@ -48,10 +48,14 @@ final class FinderPane extends JPanel {
     JPanel actions =
         row(
             button("Log expense", true, () -> desk.showPage(2)),
-            button("Budget details", false, desk::details));
+            button("Budget details", false, desk::details),
+            button("Browse Ondewei menu", false, () -> CataloguePane.show(desk)));
     Style.add(this, actions);
+    Style.add(this, row(button("Recommended for you", true, () -> CataloguePane.showPicks(desk)),
+        button("Weekly meal plan", false, () -> WeeklyPane.open(desk))));
     gap(this, 12);
-    var result = MealFinder.find(d, b, desk.departure);
+    var result = desk.suggestions();
+    var preferences = desk.preferences();
     if (b.next() == null) {
       Style.add(this, heading("No lunches planned."));
       return;
@@ -99,15 +103,15 @@ final class FinderPane extends JPanel {
         label(
             d.plan.minutes
                 + " min journey    ·    "
-                + pretty(d.plan.categories.replace(", ", ",").replace(",", ", "))
+                + pretty(preferences.categories().replace(",", ", "))
                 + " category    ·    "
-                + pretty(d.plan.tags.replace(",", ", "))
+                + pretty(preferences.tags().replace(",", ", "))
                 + " diet",
             14,
             MUTED));
     Style.add(this, slot);
     gap(this, 15);
-    Style.add(this, heading("Demo menu"));
+    Style.add(this, heading("Lunch suggestions"));
     gap(this, 5);
     if (!result.explanation().isEmpty()) {
       Style.add(this, note(result.explanation()));

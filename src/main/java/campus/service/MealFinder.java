@@ -42,7 +42,18 @@ public final class MealFinder {
 
   /** Taste matches are inferred from menu wording. The export supplies no verified dietary tags. */
   public static Pick[] recommend(Catalogue catalogue, Plan plan, Taste[] favourites, Long ceiling) {
-    if (!"ANY".equals(plan.tags)) return new Pick[0];
+    return recommend(catalogue, plan.categories, plan.tags, favourites, ceiling);
+  }
+
+  public static Pick[] recommendFor(AccountSession account, Catalogue catalogue,
+      Taste[] favourites, Long ceiling) {
+    var current = account.profile().preferences();
+    return recommend(catalogue, current.categories(), current.tags(), favourites, ceiling);
+  }
+
+  private static Pick[] recommend(Catalogue catalogue, String categories, String tags,
+      Taste[] favourites, Long ceiling) {
+    if (!"ANY".equals(tags)) return new Pick[0];
     Pick[] found = new Pick[catalogue.itemCount()];
     int count = 0;
     for (int i = 0; i < catalogue.itemCount(); i++) {
@@ -51,12 +62,12 @@ public final class MealFinder {
           || (ceiling != null && item.priceSen() > ceiling)) continue;
       String wording = normalize(item.name() + " " + item.category());
       Taste reason = null;
-      boolean allowed = "ANY".equals(plan.categories);
+      boolean allowed = "ANY".equals(categories);
       for (Taste taste : Taste.values()) {
         if (!taste.matches(wording)) continue;
-        if (contains(plan.categories, taste.name())) allowed = true;
+        if (contains(categories, taste.name())) allowed = true;
         boolean favourite = favourites.length == 0
-            && ("ANY".equals(plan.categories) || contains(plan.categories, taste.name()));
+            && ("ANY".equals(categories) || contains(categories, taste.name()));
         for (Taste selected : favourites) if (selected == taste) favourite = true;
         if (reason == null && favourite) reason = taste;
       }
@@ -255,10 +266,10 @@ public final class MealFinder {
     return false;
   }
 
-  private static boolean matches(Plan p, MealItem meal) {
-    if (!p.categories.equals("ANY") && !contains(p.categories, meal.category())) return false;
-    if (!p.tags.equals("ANY"))
-      for (String tag : p.tags.split(",")) if (!contains(meal.tags(), tag)) return false;
+  private static boolean matches(String categories, String tags, MealItem meal) {
+    if (!categories.equals("ANY") && !contains(categories, meal.category())) return false;
+    if (!tags.equals("ANY"))
+      for (String tag : tags.split(",")) if (!contains(meal.tags(), tag)) return false;
     return true;
   }
 
@@ -270,6 +281,11 @@ public final class MealFinder {
       Comparator.comparingLong(MealItem::price).thenComparing(NAMES);
 
   public static Result find(MonthData data, BudgetService.Budget budget, LocalTime departure) {
+    return find(data, budget, departure, data.plan.categories, data.plan.tags);
+  }
+
+  public static Result find(MonthData data, BudgetService.Budget budget, LocalTime departure,
+      String categories, String tags) {
     LocalDate date = budget.next();
     LocalDateTime arrival =
         date == null ? null : date.atTime(departure).plusMinutes(data.plan.minutes);
@@ -284,7 +300,7 @@ public final class MealFinder {
       for (int i = 0; i < size; i++) {
         MealItem m = data.item(i);
         if (m.isAddOn() || m.outlet() == null || m.outlet().isBlank()
-            || m.name() == null || m.name().isBlank() || !matches(data.plan, m)) continue;
+            || m.name() == null || m.name().isBlank() || !matches(categories, tags, m)) continue;
         boolean verified = m.hasVerifiedHours();
         if (verified && m.intervalAt(arrival).isEmpty()) continue;
         if (!m.hasKnownPrice()) {

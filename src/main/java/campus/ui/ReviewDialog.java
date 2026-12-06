@@ -126,7 +126,7 @@ final class ReviewDialog extends JDialog {
     dispose();
     var after = desk.service.budget();
     Expense e = receipt[0];
-    var suggestions = MealFinder.find(desk.service.data(), after, desk.departure);
+    var suggestions = desk.suggestions();
     String diff = "";
     if (e.revision == 1 && e.plannedLunchDate().isPresent() && e.date.equals(before.next())) {
       long delta = e.amount - before.cap();

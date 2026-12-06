@@ -9,6 +9,12 @@ import campus.service.BudgetService;
 import campus.service.LedgerService;
 import campus.service.MealFinder;
 import campus.service.MealFinder.Status;
+import campus.service.MonthlyStatement;
+import campus.service.AccountSession;
+import campus.service.Accounts;
+import campus.model.Category;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -20,7 +26,7 @@ public final class MealFinderChecks {
   private static final Clock CLOCK = Clock.fixed(
       TUESDAY.atStartOfDay(LedgerService.KL).toInstant(), LedgerService.KL);
 
-  public static void main(String[] args) throws ValidationException {
+  public static void main(String[] args) throws Exception {
     var fixtures = MealItem.fixtures();
     check(Arrays.equals(fixtures, new MealItem[] {
         new MealItem("M1", "Demo Canteen", "Vegetable rice", "RICE", "VEGETARIAN", 790,
@@ -117,7 +123,96 @@ public final class MealFinderChecks {
     check(find(data(799, "ANY", "ANY", TUESDAY, d, c, b, a), "11:25").cheapestAbove()
         == a, "fallback uses tie-break order");
     checkTasteMatches();
+    statements();
     System.out.println("MealFinderChecks passed");
+  }
+
+  private static AccountSession student(Accounts accounts, String name) throws Exception {
+    var account = accounts.register(name, "test-only-password".toCharArray());
+    account.saveName(name);
+    account.saveAge(19);
+    account.saveAllowance(31800);
+    account.saveCommitments(30000);
+    account.saveTravel(Plan.Mode.BUS, 1000, 35);
+    account.savePreferences(new AccountSession.Preferences("ANY", "VEGETARIAN"));
+    account.saveDates(TUESDAY.plusDays(9));
+    account.confirmFirstPlan(true);
+    return account;
+  }
+
+  private static void reconcile(MonthlyStatement statement, long expected) {
+    long graph = 0, categories = 0;
+    for (int i = 0; i < statement.weekCount(); i++) graph += statement.week(i).totalSen();
+    for (Category c : Category.values()) {
+      var group = statement.group(c);
+      long lines = 0;
+      for (int j = 0; j < group.count(); j++) {
+        var line = group.line(j);
+        check(line.category() == c && !line.date().isAfter(statement.cutoff), "line belongs to group");
+        lines += line.amountSen();
+      }
+      check(lines == group.totalSen, "subtotal for " + c);
+      categories += lines;
+    }
+    check(graph == expected && categories == expected && statement.totalSen == expected, "reconcile to sen");
+  }
+
+  private static void statements() throws Exception {
+    Path dir = Files.createTempDirectory("statement-checks-");
+    LocalDate cutoff = TUESDAY.plusDays(9);
+    YearMonth month = YearMonth.from(cutoff);
+    Clock clock = Clock.fixed(cutoff.atStartOfDay(LedgerService.KL).toInstant(), LedgerService.KL);
+    try (Accounts accounts = new Accounts(dir, clock)) {
+      var a = student(accounts, "Aina");
+      var ledger = a.ledger();
+      var empty = MonthlyStatement.forAccount(a, month, cutoff);
+      reconcile(empty, 0);
+      check(empty.foodTargetSen.orElseThrow() == 800 && empty.weekCount() == 2, "empty planned month");
+      var missing = MonthlyStatement.forAccount(a, month.minusMonths(1), cutoff);
+      reconcile(missing, 0);
+      check(missing.foodTargetSen.isEmpty() && missing.weekCount() == 6, "absent plan, six calendar weeks");
+      check(a.findMeals(LocalTime.of(11, 25)).open()[0].id().equals("M1"), "initial diet");
+      a.updatePreferences(new AccountSession.Preferences("RICE", "OMNIVORE"));
+      only(a.findMeals(LocalTime.of(11, 25)).open(), "M4");
+      check(a.statement(month).plan().tags.equals("VEGETARIAN"), "saved preferences retained");
+      var original = ledger.confirm(ledger.review(null), "8.50", cutoff.toString(), Category.OTHER, "Old", false);
+      ledger.confirm(ledger.review(original), "8.20", TUESDAY.toString(), Category.FOOD, "Lunch at café", false);
+      ledger.confirm(ledger.review(null), "4.00", cutoff.toString(), Category.TRANSPORT, "Bus", false);
+      var result = MonthlyStatement.forAccount(a, month, cutoff);
+      reconcile(result, ledger.budget().actual());
+      var lunch = result.group(Category.FOOD).line(0);
+      check(result.totalSen == 1220 && result.foodActualSen == 820 && lunch.revision() == 2
+          && lunch.merchant().isEmpty() && lunch.description().equals("Lunch at café")
+          && result.group(Category.OTHER).count() == 0, "corrected line and no guessed merchant");
+      check(result.week(0).totalSen() == 820 && result.week(1).totalSen() == 400
+          && result.week(0).end().equals(TUESDAY.plusDays(5)) && result.week(1).end().equals(cutoff),
+          "clipped calendar weeks");
+      check(result.unpaidRentSen.orElseThrow() == 30000 && result.unpaidTransportSen.orElseThrow() == 600
+          && result.summary.contains("RM 0.20") && result.summary.contains("savings recommendation"), "summary");
+      reconcile(MonthlyStatement.forAccount(a, month, TUESDAY), 820);
+      reconcile(MonthlyStatement.forAccount(a, month, TUESDAY.minusDays(1)), 0);
+      accounts.logout();
+      try {
+        MonthlyStatement.forAccount(a, month, cutoff);
+        throw new AssertionError("logged-out statement");
+      } catch (IllegalStateException expected) { /* Session expired. */ }
+      var b = student(accounts, "Bella");
+      var second = b.ledger();
+      second.confirm(second.review(null), "1.01", cutoff.toString(), Category.RENT, "Rent", false);
+      second.confirm(second.review(null), "0.02", cutoff.toString(), Category.OTHER, "Pencil", false);
+      var other = MonthlyStatement.forAccount(b, month, cutoff);
+      reconcile(other, second.budget().actual());
+      check(other.totalSen == 103 && !other.accountId.equals(result.accountId)
+          && other.group(Category.RENT).line(0).id().equals(lunch.id()), "overlapping IDs isolated");
+      accounts.logout();
+      var again = accounts.signIn("Aina", "test-only-password".toCharArray());
+      reconcile(MonthlyStatement.forAccount(again, month, cutoff), 1220);
+    } finally {
+      try (var paths = Files.walk(dir)) {
+        for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toArray(Path[]::new))
+          Files.delete(path);
+      }
+    }
   }
 
   private static void checkTasteMatches() throws ValidationException {

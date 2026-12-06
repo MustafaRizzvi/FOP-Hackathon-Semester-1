@@ -36,7 +36,14 @@ final class PlanPane extends JPanel {
       saved();
       return;
     }
-    if (desk.demo) {
+    if (desk.account != null) {
+      var defaults = desk.account.profile().defaults();
+      allowance.setText(Money.digits(defaults.allowance()));
+      rent.setText(Money.digits(defaults.rent()));
+      mode.setSelectedItem(defaults.mode());
+      commute.setText(Money.digits(defaults.commute()));
+      minutes.setText(Integer.toString(defaults.minutes()));
+    } else if (desk.demo) {
       allowance.setText("360.00");
       rent.setText("300.00");
       mode.setSelectedItem(Plan.Mode.BUS);
@@ -65,11 +72,16 @@ final class PlanPane extends JPanel {
     gap(left, 14);
     Style.add(left, heading("Meal preferences"));
     gap(left, 8);
-    Style.add(left, label("Food categories", 13, MUTED));
-    Style.add(left, checkGrid(foods, 3));
-    gap(left, 6);
-    Style.add(left, label("Required dietary tags", 13, MUTED));
-    Style.add(left, checkGrid(tags, 2));
+    if (desk.account != null) {
+      Style.add(left, label("From My profile · " + pretty(desk.preferences().categories())
+          + " / " + pretty(desk.preferences().tags()), 14, PINE));
+    } else {
+      Style.add(left, label("Food categories", 13, MUTED));
+      Style.add(left, checkGrid(foods, 3));
+      gap(left, 6);
+      Style.add(left, label("Required dietary tags", 13, MUTED));
+      Style.add(left, checkGrid(tags, 2));
+    }
     columns.add(left);
     buildCalendar();
     columns.add(calendar);
@@ -220,8 +232,8 @@ final class PlanPane extends JPanel {
         (Plan.Mode) mode.getSelectedItem(),
         c,
         m,
-        selected(foods),
-        selected(tags),
+        desk.account == null ? selected(foods) : desk.preferences().categories(),
+        desk.account == null ? selected(tags) : desk.preferences().tags(),
         slots,
         n,
         today.getDayOfMonth() == 1);

@@ -11,6 +11,7 @@ import javax.swing.*;
 
 final class ChatPane extends JPanel {
   private final Desk desk;
+  private final WeeklyPane weekly;
   private final JTextArea input = new JTextArea(3, 40), status = note("");
   private final JLabel prompt = heading("Describe a purchase");
   private final JButton interpret, manual, cancel;
@@ -21,6 +22,9 @@ final class ChatPane extends JPanel {
     this.desk = desk;
     setOpaque(false);
     setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
+    weekly = new WeeklyPane(desk);
+    Style.add(this, weekly);
+    gap(this, 14);
     JPanel paper = card();
     Style.add(paper, prompt);
     gap(paper, 6);
@@ -208,6 +212,7 @@ final class ChatPane extends JPanel {
           split ? "Review expense " + (i + 1) + " of " + drafts.length : "Review expense";
       if (!new ReviewDialog(desk, d, null, token, title, notice).open()) break;
       saved++;
+      weekly.refresh();
     }
     reset();
     status.setText(
