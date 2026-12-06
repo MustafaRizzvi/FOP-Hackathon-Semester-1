@@ -14,6 +14,7 @@ import javax.swing.border.EmptyBorder;
 public final class Desk extends JFrame {
   final LedgerService service;
   final ChatInterpreter interpreter;
+  final AccountSession accountSession;
   final boolean demo;
   private final JPanel page = panel(new BorderLayout());
   private final JPanel rail = column();
@@ -28,12 +29,29 @@ public final class Desk extends JFrame {
   private ChatPane chat;
 
   public Desk(LedgerService service, ChatInterpreter interpreter, boolean demo, Runnable rollover) {
+    this(service, null, interpreter, demo, rollover);
+  }
+
+  /** Creates an account-bound window. Dispose it after logout before opening another account. */
+  public Desk(AccountSession session, ChatInterpreter interpreter, boolean demo, Runnable rollover)
+      throws StorageException {
+    this(session.ledger(), session, interpreter, demo, rollover);
+  }
+
+  private Desk(
+      LedgerService service,
+      AccountSession accountSession,
+      ChatInterpreter interpreter,
+      boolean demo,
+      Runnable rollover) {
     super("Campus Lunch Budget");
     this.service = service;
+    this.accountSession = accountSession;
     this.interpreter = interpreter;
     this.demo = demo;
     this.rollover = rollover;
-    setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
+    setDefaultCloseOperation(
+        accountSession == null ? WindowConstants.EXIT_ON_CLOSE : WindowConstants.DISPOSE_ON_CLOSE);
     setLayout(new BorderLayout());
     rail.setOpaque(true);
     rail.setBackground(RAIL);
@@ -71,6 +89,7 @@ public final class Desk extends JFrame {
           @Override
           public void windowClosed(java.awt.event.WindowEvent e) {
             timer.stop();
+            if (chat != null) chat.endConversation();
           }
         });
   }
@@ -114,7 +133,7 @@ public final class Desk extends JFrame {
           case 0 -> new PlanPane(this);
           case 1 -> new FinderPane(this);
           case 2 -> {
-            if (chat == null) chat = new ChatPane(this);
+            if (chat == null) chat = new ChatPane(this, accountSession);
             yield chat;
           }
           default -> new LedgerPane(this);
@@ -130,6 +149,12 @@ public final class Desk extends JFrame {
 
   void details() {
     message("Budget details", Details.text(service));
+  }
+
+  /** Clear this account's chat worker and close its personal view after logout. */
+  public void endAccountSession() {
+    if (chat != null) chat.endConversation();
+    dispose();
   }
 
   void message(String title, String text) {

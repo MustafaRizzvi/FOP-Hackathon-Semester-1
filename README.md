@@ -41,9 +41,12 @@ src/main/java/campus/
     service/                    Budget arithmetic, meal matching, review tokens and ledger writes
     io/                         UTF-8 snapshot reader/writer, locking and storage errors
     ai/                         HTTP client, JSON reader, clarification and draft decoding
+    report/                     Offline PDF statement renderer for downloads and email
     ui/                         Swing screens, review dialog, controller and visual theme
 src/test/java/campus/
     Acceptance.java             Executable December and boundary checks
+    AccountChatSessionChecks.java Account-switch late-response regression check
+    report/StatementPdfChecks.java Offline PDF and pagination checks
 ```
 
 **IntelliJ IDEA.** Open the extracted project folder, select JDK 25 as the Project SDK, mark `src/main/java` as **Sources Root** and `src/test/java` as **Test Sources Root**. Run `campus.Main`. For the December walkthrough set its program arguments to `--demo`. The package declarations match the directory tree.
@@ -101,6 +104,20 @@ Swing calls Java services directly in the same process. The Plan screen previews
 - Onboarding uses `nextStep()`, `answer(step)` and the corresponding `save…()` methods. Back can edit earlier answers. Call `previewFirstPlan()` for Review and `confirmFirstPlan()` only on confirmation. On the dashboard, `needsPlan()` signals when to offer `previewMonthlyPlan()` and `saveMonthlyPlan()`.
 - Use `profile()`, `updateDefaults()` and `updatePreferences()` for Profile. Use `findMeals()` for live dietary preferences. Use `ledger()` for the current month and reacquire it after rollover or sign-in.
 - Use `interpret()` and `reviewDraft()` for session-bound expense drafts. The ledger still requires confirmation before writing a receipt. Use `statement(month)` as the shared input for downloads and email. It includes the locked plan and one latest revision per receipt. Account startup in `Main`, the PDF renderer and email delivery are team integration work.
+
+**Account-bound expense chat.** Open the expense window with `new Desk(session, interpreter, demo, rollover)`. That window keeps every AI request and draft with the `AccountSession` that created it. After `Accounts.logout()` succeeds, call `desk.endAccountSession()` before opening a window for the next account. This clears its pending split, cancels its worker and closes the personal view. A late AI reply from the closed session is discarded, and its review token cannot be confirmed in another account.
+
+**Shared offline PDF renderer.** Both the download screen and email sender use `campus.report.StatementPdfRenderer`; it only needs the completed statement and destination path and does not contact the AI endpoint.
+
+```java
+var renderer = new StatementPdfRenderer();
+var statement = session.statement(month);
+renderer.render(statement, destination);
+// When Arsyad's completed statement supplies its final summary:
+renderer.render(statement, arsyadSummary, destination);
+```
+
+The renderer uses the account ID and plan month from the statement, labels the current month **Month to date**, graphs category and weekly totals, lists the latest receipts by category with subtotals, and repeats receipt table headings across pages. `run.cmd test` creates empty, one-page, and multi-page samples under `build/pdf-checks` for visual inspection. The current `AccountSession.Statement` does not itself carry Arsyad's narrative summary; until that model is extended, the one-argument summary overload derives a factual closing summary from the receipt data.
 
 ## Requirement evidence
 

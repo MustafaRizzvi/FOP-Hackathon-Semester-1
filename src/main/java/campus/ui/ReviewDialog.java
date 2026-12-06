@@ -13,6 +13,7 @@ import javax.swing.event.*;
 
 final class ReviewDialog extends JDialog {
   private final Desk desk;
+  private final AccountSession accountSession;
   private final Review token;
   private final JTextField amount, date, description;
   private final JComboBox<Category> category = new JComboBox<>(Category.values());
@@ -23,6 +24,7 @@ final class ReviewDialog extends JDialog {
   ReviewDialog(Desk desk, Draft draft, Expense base, Review token, String title, String notice) {
     super(desk, title, true);
     this.desk = desk;
+    accountSession = desk.accountSession;
     this.token = token;
     setDefaultCloseOperation(DISPOSE_ON_CLOSE);
     JPanel body = column();
@@ -90,34 +92,51 @@ final class ReviewDialog extends JDialog {
         claim.setText("Use " + Style.date(d) + " planned lunch");
       }
     } catch (DateTimeException ignored) {
+    } catch (IllegalStateException ignored) {
     }
   }
 
   private void save() {
-    var before = desk.service.budget();
+    if (accountSession != null && !accountSession.isActive()) {
+      staleReview();
+      return;
+    }
+    BudgetService.Budget before;
+    try {
+      before = desk.service.budget();
+    } catch (IllegalStateException ex) {
+      staleReview();
+      return;
+    }
     confirm.setEnabled(false);
     Expense[] receipt = new Expense[1];
-    boolean ok =
-        desk.attempt(
-            this,
-            () ->
-                receipt[0] =
-                    desk.service.confirm(
-                        token,
-                        amount.getText(),
-                        date.getText(),
-                        (Category) category.getSelectedItem(),
-                        description.getText(),
-                        claim.isSelected()),
-            s ->
-                switch (s) {
-                  case "Amount" -> amount;
-                  case "Date" -> date;
-                  case "Category" -> category;
-                  case "Description" -> description;
-                  case "Planned lunch" -> claim;
-                  default -> confirm;
-                });
+    boolean ok;
+    try {
+      ok =
+          desk.attempt(
+              this,
+              () ->
+                  receipt[0] =
+                      desk.service.confirm(
+                          token,
+                          amount.getText(),
+                          date.getText(),
+                          (Category) category.getSelectedItem(),
+                          description.getText(),
+                          claim.isSelected()),
+              s ->
+                  switch (s) {
+                    case "Amount" -> amount;
+                    case "Date" -> date;
+                    case "Category" -> category;
+                    case "Description" -> description;
+                    case "Planned lunch" -> claim;
+                    default -> confirm;
+                  });
+    } catch (IllegalStateException ex) {
+      staleReview();
+      return;
+    }
     if (!ok) {
       confirm.setEnabled(true);
       return;
@@ -166,6 +185,13 @@ final class ReviewDialog extends JDialog {
                     + after.remainder()
                     + " sen held.",
             menu));
+  }
+
+  private void staleReview() {
+    JOptionPane.showMessageDialog(
+        this, "This account session ended. The draft was discarded.", "Session ended",
+        JOptionPane.WARNING_MESSAGE);
+    dispose();
   }
 
   boolean open() {
