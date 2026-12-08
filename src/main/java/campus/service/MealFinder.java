@@ -89,6 +89,77 @@ public final class MealFinder {
     return Arrays.copyOf(found, count);
   }
 
+  public record MealLine(CatalogueItem item, int quantity) {
+    public long subtotalSen() {
+      return Math.multiplyExact(item.priceSen(), quantity);
+    }
+  }
+
+  /** A draft restaurant meal. It does not create an expense. */
+  public static final class MealPlan {
+    public static final int MAX_QUANTITY = 99;
+    private MealLine[] lines = new MealLine[4];
+    private int count;
+    private long totalSen;
+
+    public int count() { return count; }
+    public long totalSen() { return totalSen; }
+    public MealLine line(int index) {
+      if (index < 0 || index >= count) throw new IndexOutOfBoundsException(index);
+      return lines[index];
+    }
+
+    public void add(CatalogueItem item, int quantity) throws ValidationException {
+      checkQuantity(quantity);
+      if (item.priceSen() < 0) {
+        throw new ValidationException("Meal plan", "This item has no listed price.");
+      }
+      if (count > 0 && !lines[0].item().outletId().equals(item.outletId())) {
+        throw new ValidationException("Meal plan", "Remove the current items before switching outlets.");
+      }
+      for (int i = 0; i < count; i++) {
+        if (lines[i].item().id().equals(item.id())) {
+          setQuantity(i, lines[i].quantity() + quantity);
+          return;
+        }
+      }
+      MealLine added = new MealLine(item, quantity);
+      long updatedTotal = updatedTotal(added, 0);
+      if (count == lines.length) lines = Arrays.copyOf(lines, count * 2);
+      lines[count++] = added;
+      totalSen = updatedTotal;
+    }
+
+    public void setQuantity(int index, int quantity) throws ValidationException {
+      checkQuantity(quantity);
+      MealLine previous = line(index);
+      MealLine updated = new MealLine(previous.item(), quantity);
+      long updatedTotal = updatedTotal(updated, previous.subtotalSen());
+      lines[index] = updated;
+      totalSen = updatedTotal;
+    }
+
+    public void remove(int index) {
+      totalSen -= line(index).subtotalSen();
+      System.arraycopy(lines, index + 1, lines, index, count - index - 1);
+      lines[--count] = null;
+    }
+
+    private long updatedTotal(MealLine line, long replacedSen) throws ValidationException {
+      try {
+        return Math.addExact(totalSen - replacedSen, line.subtotalSen());
+      } catch (ArithmeticException e) {
+        throw new ValidationException("Meal plan", "The estimated total is too large.");
+      }
+    }
+
+    private static void checkQuantity(int quantity) throws ValidationException {
+      if (quantity < 1 || quantity > MAX_QUANTITY) {
+        throw new ValidationException("Quantity", "Choose 1 to " + MAX_QUANTITY + " per item.");
+      }
+    }
+  }
+
   /** Full catalogue browsing is independent of the next lunch slot and saved plan filters. */
   public static CatalogueResult browse(Catalogue catalogue, CatalogueFilter filter) {
     String search = normalize(filter.query()).strip();

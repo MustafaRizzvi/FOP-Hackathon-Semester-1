@@ -27,6 +27,7 @@ public final class Desk extends JFrame {
   record Profile(String name, String age, String campus) {}
 
   LedgerService service;
+  MealFinder.MealPlan ondeweiCart = new MealFinder.MealPlan();
   final ChatInterpreter interpreter;
   final boolean demo;
   LocalTime departure = LocalTime.of(11, 25);
@@ -310,6 +311,7 @@ public final class Desk extends JFrame {
         try {
           LedgerService fresh = get();
           service = fresh;
+          ondeweiCart = new MealFinder.MealPlan();
           chat = null;
           ledgerFilter = null;
           ledgerSelected = null;

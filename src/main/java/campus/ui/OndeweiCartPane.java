@@ -1,0 +1,151 @@
+package campus.ui;
+
+import static campus.ui.Style.*;
+
+import campus.model.MealItem.Catalogue;
+import campus.model.ValidationException;
+import campus.service.MealFinder.MealPlan;
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Font;
+import java.text.ParseException;
+import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import javax.swing.table.AbstractTableModel;
+
+final class OndeweiCartPane extends JPanel {
+  private final MealPlan cart;
+  private final Catalogue catalogue;
+  private final CartRows rows = new CartRows();
+  private final JTable items;
+  private final Wrap outlet = note("");
+  private final Wrap error = note("");
+  private final JLabel total = label("", 18, Font.BOLD, INK);
+  private final JSpinner quantity = new JSpinner(
+      new SpinnerNumberModel(1, 1, MealPlan.MAX_QUANTITY, 1));
+
+  static void show(Component owner, Catalogue catalogue, MealPlan cart) {
+    JDialog dialog = Dialogs.make(owner, "Ondewei cart");
+    OndeweiCartPane pane = new OndeweiCartPane(catalogue, cart);
+    JPanel content = new JPanel(new BorderLayout());
+    content.setBackground(BG);
+    content.add(pane, BorderLayout.CENTER);
+    JPanel close = buttons(primary("Close", dialog::dispose));
+    close.setBorder(new EmptyBorder(0, 22, 18, 22));
+    content.add(close, BorderLayout.SOUTH);
+    dialog.setContentPane(content);
+    dialog.setSize(700, 490);
+    dialog.setLocationRelativeTo(owner);
+    dialog.setVisible(true);
+  }
+
+  OndeweiCartPane(Catalogue catalogue, MealPlan cart) {
+    super(new BorderLayout(0, 12));
+    this.cart = cart;
+    this.catalogue = catalogue;
+    setBackground(BG);
+    setBorder(new EmptyBorder(18, 22, 12, 22));
+    Col header = new Col();
+    header.put(title("Ondewei cart"));
+    header.gap(4);
+    header.put(outlet);
+    add(header, BorderLayout.NORTH);
+
+    items = table(rows);
+    items.setName("ondewei.cart.items");
+    items.getColumnModel().getColumn(0).setPreferredWidth(280);
+    add(scroll(items), BorderLayout.CENTER);
+
+    Btn update = secondary("Update quantity", this::updateQuantity);
+    update.setName("ondewei.cart.update");
+    Btn remove = secondary("Remove selected", this::removeSelection);
+    remove.setName("ondewei.cart.remove");
+    update.setEnabled(false);
+    remove.setEnabled(false);
+    quantity.setEnabled(false);
+    quantity.setName("ondewei.cart.quantity");
+    items.getSelectionModel().addListSelectionListener(e -> {
+      int row = selectedRow();
+      boolean hasSelection = row >= 0;
+      update.setEnabled(hasSelection);
+      remove.setEnabled(hasSelection);
+      quantity.setEnabled(hasSelection);
+      if (hasSelection) quantity.setValue(cart.line(row).quantity());
+    });
+    JLabel quantityLabel = caption("Quantity");
+    quantityLabel.setLabelFor(quantity);
+    quantity.getAccessibleContext().setAccessibleName("Quantity");
+    total.setName("ondewei.cart.total");
+    error.setForeground(BAD);
+    Col footer = new Col();
+    footer.put(buttons(quantityLabel, quantity, update, remove));
+    footer.put(error);
+    footer.gap(4);
+    footer.put(total);
+    footer.put(note("Estimated menu prices exclude delivery and platform fees."));
+    add(footer, BorderLayout.SOUTH);
+    refreshSummary();
+  }
+
+  private int selectedRow() {
+    int row = items.getSelectedRow();
+    return row < 0 ? -1 : items.convertRowIndexToModel(row);
+  }
+
+  private void updateQuantity() {
+    int row = selectedRow();
+    if (row < 0) return;
+    try {
+      quantity.commitEdit();
+      cart.setQuantity(row, (Integer) quantity.getValue());
+      rows.fireTableRowsUpdated(row, row);
+      refreshSummary();
+    } catch (ParseException e) {
+      error.setText("Choose 1 to " + MealPlan.MAX_QUANTITY + " per item.");
+    } catch (ValidationException e) {
+      error.setText(e.getMessage());
+    }
+  }
+
+  private void removeSelection() {
+    int row = selectedRow();
+    if (row < 0) return;
+    items.clearSelection();
+    cart.remove(row);
+    rows.fireTableRowsDeleted(row, row);
+    refreshSummary();
+  }
+
+  private void refreshSummary() {
+    error.setText("");
+    outlet.setText(cart.count() == 0 ? "Your cart is empty." : outletName());
+    total.setText("Estimated total  " + rm(cart.totalSen()));
+  }
+
+  private String outletName() {
+    String outletId = cart.line(0).item().outletId();
+    for (int i = 0; i < catalogue.outletCount(); i++) {
+      if (catalogue.outlets()[i].id().equals(outletId)) return catalogue.outlets()[i].name();
+    }
+    return "";
+  }
+
+  private final class CartRows extends AbstractTableModel {
+    private static final String[] COLUMNS = {"Item", "Qty", "Unit price", "Subtotal"};
+
+    @Override public int getRowCount() { return cart.count(); }
+    @Override public int getColumnCount() { return COLUMNS.length; }
+    @Override public String getColumnName(int column) { return COLUMNS[column]; }
+
+    @Override
+    public Object getValueAt(int row, int column) {
+      var line = cart.line(row);
+      return switch (column) {
+        case 0 -> line.item().name();
+        case 1 -> line.quantity();
+        case 2 -> line.item().priceLabel();
+        default -> rm(line.subtotalSen());
+      };
+    }
+  }
+}

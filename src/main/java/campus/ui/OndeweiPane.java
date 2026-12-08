@@ -6,34 +6,40 @@ import campus.model.MealItem.Catalogue;
 import campus.model.MealItem.CatalogueItem;
 import campus.model.MealItem.CatalogueOutlet;
 import campus.model.Plan;
+import campus.model.ValidationException;
 import campus.service.BudgetService.Budget;
 import campus.service.MealFinder;
 import campus.service.MealFinder.CatalogueFilter;
+import campus.service.MealFinder.MealPlan;
 import campus.service.MealFinder.Pick;
 import campus.service.MealFinder.Taste;
 import java.awt.*;
 import java.util.ArrayList;
+import java.util.List;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
-import javax.swing.table.DefaultTableModel;
+import javax.swing.table.AbstractTableModel;
 
 final class OndeweiPane extends JPanel {
-  private final DefaultTableModel rows;
+  private record MenuRow(CatalogueItem item, String outlet, String detail) {}
 
-  private OndeweiPane(JComponent header, String... columns) {
+  private final MealPlan cart;
+  private final MenuRows rows;
+  private final JTable results;
+  private final Btn addToCart;
+  private final Wrap cartStatus = note("");
+  private final JPanel actions = new JPanel(new BorderLayout());
+
+  private OndeweiPane(JComponent header, Catalogue catalogue, MealPlan cart, String... columns) {
     super(new BorderLayout(0, 12));
+    this.cart = cart;
     setBackground(BG);
     setBorder(new EmptyBorder(18, 22, 18, 22));
     add(header, BorderLayout.NORTH);
-    rows = new DefaultTableModel(columns, 0) {
-      @Override
-      public boolean isCellEditable(int row, int column) {
-        return false;
-      }
-    };
-    JTable results = table(rows);
+    rows = new MenuRows(columns);
+    results = table(rows);
     results.setName("ondewei.results");
     results.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
     for (int i = 0; i < columns.length; i++) {
@@ -42,11 +48,80 @@ final class OndeweiPane extends JPanel {
     JScrollPane scroller = scroll(results);
     scroller.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     add(scroller, BorderLayout.CENTER);
+
+    addToCart = primary("Add to cart", this::addSelection);
+    addToCart.setName("ondewei.add");
+    addToCart.setEnabled(false);
+    results.getSelectionModel().addListSelectionListener(e -> {
+      CatalogueItem item = selectedItem();
+      addToCart.setEnabled(item != null && item.priceSen() >= 0);
+      addToCart.setToolTipText(item != null && item.priceSen() < 0 ? "Price unavailable" : null);
+    });
+    Btn viewCart = secondary("View cart", () -> {
+      OndeweiCartPane.show(this, catalogue, cart);
+      cartStatus.setText("");
+    });
+    viewCart.setName("ondewei.viewCart");
+    actions.setOpaque(false);
+    actions.add(buttons(addToCart, viewCart), BorderLayout.CENTER);
+    Col footer = new Col();
+    footer.put(actions);
+    footer.gap(4);
+    footer.put(cartStatus);
+    add(footer, BorderLayout.SOUTH);
+  }
+
+  private CatalogueItem selectedItem() {
+    int viewRow = results.getSelectedRow();
+    return viewRow < 0 ? null : rows.items.get(results.convertRowIndexToModel(viewRow)).item();
+  }
+
+  private void addSelection() {
+    CatalogueItem item = selectedItem();
+    if (item == null) return;
+    try {
+      cart.add(item, 1);
+      cartStatus.setForeground(MUTED);
+      cartStatus.setText("Added " + item.name() + " · Cart total " + rm(cart.totalSen()));
+    } catch (ValidationException e) {
+      cartStatus.setForeground(BAD);
+      cartStatus.setText(e.getMessage());
+    }
+  }
+
+  private void showRows(List<MenuRow> items) {
+    results.clearSelection();
+    rows.items = items;
+    rows.fireTableDataChanged();
+  }
+
+  private static final class MenuRows extends AbstractTableModel {
+    private final String[] columns;
+    private List<MenuRow> items = List.of();
+
+    MenuRows(String[] columns) {
+      this.columns = columns;
+    }
+
+    @Override public int getRowCount() { return items.size(); }
+    @Override public int getColumnCount() { return columns.length; }
+    @Override public String getColumnName(int col) { return columns[col]; }
+
+    @Override
+    public Object getValueAt(int row, int col) {
+      MenuRow entry = items.get(row);
+      return switch (col) {
+        case 0 -> entry.item().name();
+        case 1 -> entry.outlet();
+        case 2 -> entry.detail();
+        default -> entry.item().priceLabel();
+      };
+    }
   }
 
   static void show(Component owner, String title, OndeweiPane pane) {
     JDialog dialog = Dialogs.make(owner, title);
-    pane.add(buttons(primary("Close", dialog::dispose)), BorderLayout.SOUTH);
+    pane.actions.add(secondary("Close", dialog::dispose), BorderLayout.EAST);
     dialog.setContentPane(pane);
     Dimension screen = dialog.getGraphicsConfiguration().getBounds().getSize();
     dialog.setSize(Math.min(940, screen.width - 48), Math.min(610, screen.height - 96));
@@ -54,7 +129,7 @@ final class OndeweiPane extends JPanel {
     dialog.setVisible(true);
   }
 
-  static OndeweiPane browse(Catalogue catalogue) {
+  static OndeweiPane browse(Catalogue catalogue, MealPlan cart) {
     Input search = new Input("");
     JComboBox<String> outlets = combo(new JComboBox<>());
     outlets.addItem("All outlets");
@@ -74,22 +149,21 @@ final class OndeweiPane extends JPanel {
     Wrap status = note("");
     header.put(status);
 
-    OndeweiPane pane = new OndeweiPane(header, "Menu item", "Outlet", "Location", "Price");
+    OndeweiPane pane = new OndeweiPane(header, catalogue, cart, "Menu item", "Outlet", "Location", "Price");
     Runnable refresh = () -> {
       int index = outlets.getSelectedIndex() - 1;
       String outletId = index < 0 ? null : catalogue.outlets()[index].id();
       var result = MealFinder.browse(catalogue,
           new CatalogueFilter(search.getText(), outletId, null, null, null, null));
-      pane.rows.setRowCount(0);
+      var entries = new ArrayList<MenuRow>();
       for (int i = 0; i < result.groupCount(); i++) {
         var group = result.groups()[i];
         for (int j = 0; j < group.itemCount(); j++) {
           CatalogueItem item = group.items()[j];
-          pane.rows.addRow(new Object[] {
-              item.name(), group.outlet().name(), group.outlet().location(), item.priceLabel()
-          });
+          entries.add(new MenuRow(item, group.outlet().name(), group.outlet().location()));
         }
       }
+      pane.showRows(entries);
       status.setText(result.itemCount() == 0 ? "No menu items match your search."
           : result.itemCount() + " menu items · " + result.groupCount()
               + " outlets · Prices from Ondewei. Check hours with the outlet.");
@@ -104,7 +178,8 @@ final class OndeweiPane extends JPanel {
     return pane;
   }
 
-  static OndeweiPane recommendations(Catalogue catalogue, Plan plan, Budget budget) {
+  static OndeweiPane recommendations(
+      Catalogue catalogue, Plan plan, Budget budget, MealPlan cart) {
     Col header = new Col();
     header.put(title("Recommended for you"));
     header.gap(4);
@@ -131,7 +206,7 @@ final class OndeweiPane extends JPanel {
     Wrap status = note("");
     header.put(status);
 
-    OndeweiPane pane = new OndeweiPane(header, "Dish", "Outlet", "Taste match", "Price");
+    OndeweiPane pane = new OndeweiPane(header, catalogue, cart, "Dish", "Outlet", "Taste match", "Price");
     Runnable refresh = () -> {
       var favourites = new ArrayList<Taste>();
       for (int i = 0; i < tastes.length; i++) {
@@ -139,13 +214,11 @@ final class OndeweiPane extends JPanel {
       }
       Pick[] picks = MealFinder.recommend(catalogue, plan, favourites.toArray(Taste[]::new),
           limit.isSelected() ? budget.cap() : null);
-      pane.rows.setRowCount(0);
+      var entries = new ArrayList<MenuRow>();
       for (Pick pick : picks) {
-        pane.rows.addRow(new Object[] {
-            pick.item().name(), pick.outlet().name(), pick.taste().toString(),
-            pick.item().priceLabel()
-        });
+        entries.add(new MenuRow(pick.item(), pick.outlet().name(), pick.taste().toString()));
       }
+      pane.showRows(entries);
       if (!plan.tags.equals("ANY")) {
         status.setText("Ondewei has no verified dietary tags for " + pretty(plan.tags)
             + ". Check the Finder for matches to your dietary preferences.");

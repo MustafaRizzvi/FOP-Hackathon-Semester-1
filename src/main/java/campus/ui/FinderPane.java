@@ -241,9 +241,10 @@ final class FinderPane extends JPanel {
 
     if (recommended) {
       OndeweiPane.show(this, "Recommended for you",
-          OndeweiPane.recommendations(catalogue, desk.service.data().plan, desk.service.budget()));
+          OndeweiPane.recommendations(catalogue, desk.service.data().plan, desk.service.budget(),
+              desk.ondeweiCart));
     } else {
-      OndeweiPane.show(this, "Browse Ondewei menu", OndeweiPane.browse(catalogue));
+      OndeweiPane.show(this, "Browse Ondewei menu", OndeweiPane.browse(catalogue, desk.ondeweiCart));
     }
   }
 

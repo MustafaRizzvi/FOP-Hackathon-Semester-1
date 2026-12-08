@@ -8,8 +8,9 @@ case "${1:-}" in
   build) exit 0 ;;
   test)
     mkdir -p build/tests
-    javac --release 25 -encoding UTF-8 -cp build/classes -d build/tests src/test/java/campus/Acceptance.java src/test/java/campus/StorageChecks.java src/test/java/campus/MealFinderChecks.java
+    javac --release 25 -encoding UTF-8 -cp build/classes -d build/tests src/test/java/campus/Acceptance.java src/test/java/campus/StorageChecks.java src/test/java/campus/MealFinderChecks.java src/test/java/campus/ui/OndeweiCartChecks.java
     java -cp build/campus-lunch-budget.jar:build/tests campus.MealFinderChecks
+    java -Djava.awt.headless=true -cp build/campus-lunch-budget.jar:build/tests campus.ui.OndeweiCartChecks
     java -cp build/classes:build/tests campus.Acceptance
     java -cp build/classes:build/tests campus.StorageChecks ;;
   *) exec java -jar build/campus-lunch-budget.jar "$@" ;;
