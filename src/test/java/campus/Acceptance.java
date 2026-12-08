@@ -3,6 +3,7 @@ package campus;
 import campus.ai.*;
 import campus.io.*;
 import campus.model.*;
+import campus.report.StatementPdfRenderer;
 import campus.service.*;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
@@ -289,13 +290,17 @@ check(s.data().revisionCount() == n + 1, "retry once");
     check(
         question.drafts().length == 0 && question.split().total() == 1200,
         "clarification has no draft");
+    check(
+        question.outcome() == ChatInterpreter.Outcome.CLARIFICATION,
+        "clarification outcome is explicit");
     rejects(
         java.io.IOException.class,
         () -> demo.interpret("RM 8 and RM 5", FIRST, question.split()),
         "split total");
     check(
-        demo.interpret("RM 8 and RM 4", FIRST, question.split()).drafts().length == 2,
-        "two drafts");
+        demo.interpret("RM 8 and RM 4", FIRST, question.split()).outcome()
+            == ChatInterpreter.Outcome.RESOLVED_SPLIT,
+        "resolved split outcome");
     rejects(
         java.io.IOException.class, () -> demo.interpret("USD 10", FIRST, null), "wrong currency");
     String[] result = {
@@ -354,6 +359,56 @@ check(s.data().revisionCount() == n + 1, "retry once");
     } finally {
       server.stop(0);
     }
+    chatConfirmAndCancel();
+  }
+
+  /** The chat flow's two exits: confirm persists exactly one receipt, cancel persists none. */
+  static void chatConfirmAndCancel() throws Exception {
+    Path root = Files.createTempDirectory("lunch-chat-receipt-");
+    try {
+      confirmSavesExactlyOne(root.resolve("confirm"));
+      cancelSavesNone(root.resolve("cancel"));
+    } finally {
+      removeTestDirectory(root.toFile());
+    }
+  }
+
+  static void confirmSavesExactlyOne(Path dir) throws Exception {
+    try (Store st = new Store(dir)) {
+      LedgerService s = new LedgerService(clock(1), st);
+      s.savePlan(plan());
+      ChatInterpreter demo = new ChatInterpreter(null, null, null, true);
+      Draft d = demo.interpret("I spent RM 8.50 on lunch at the canteen.", FIRST, null).drafts()[0];
+      Expense e = s.confirm(s.review(null), d.amount(), d.date(), d.category(), d.description(), false);
+      check(e.id.equals("T001") && e.amount == 850, "confirming the draft saves one receipt");
+      check(s.data().revisionCount() == 1 && s.budget().food() == 850, "exactly one row in the month");
+      Review token = s.review(null);
+      token.cancel();
+      rejects(
+          ValidationException.class,
+          () -> s.confirm(token, "8.50", FIRST.toString(), Category.FOOD, "Again", false),
+          "cancelled review token");
+      check(s.data().revisionCount() == 1, "the closed token adds nothing");
+    }
+  }
+
+  static void cancelSavesNone(Path dir) throws Exception {
+    try (Store st = new Store(dir)) {
+      LedgerService s = new LedgerService(clock(1), st);
+      s.savePlan(plan());
+      ChatInterpreter demo = new ChatInterpreter(null, null, null, true);
+      Draft d = demo.interpret("I paid RM 300 for rent.", FIRST, null).drafts()[0];
+      Review token = s.review(null);
+      token.cancel();
+      check(s.data().revisionCount() == 0 && s.budget().actual() == 0,
+          "cancelling the review saves no receipt");
+      check(d.amount().equals("300.00") && d.category() == Category.RENT,
+          "the cancelled draft never reached the ledger");
+    }
+    try (Store st = new Store(dir)) {
+      LedgerService s = new LedgerService(clock(1), st);
+      check(s.data().revisionCount() == 0, "the month file holds no receipt after cancel");
+    }
   }
 
   public static void main(String[] args) throws Exception {
@@ -362,10 +417,96 @@ check(s.data().revisionCount() == n + 1, "retry once");
       walkthrough(dir.resolve("december"));
       boundaries(dir.resolve("boundaries"));
       chat();
+      statements(dir.resolve("statements"));
       System.out.println("Passed " + checks + " acceptance checks.");
     } finally {
       removeTestDirectory(dir.toFile());
     }
+  }
+
+  /** Offline statement PDFs: a month-to-date report and a completed-month report. */
+  static void statements(Path dir) throws Exception {
+    Path out = Path.of("build", "pdf-samples").toAbsolutePath();
+    Files.createDirectories(out);
+    try (Store st = new Store(dir)) {
+      // Aina's December, mid-month: rent, bus pass and a corrected lunch on the 1st,
+      // then a second lunch on the 9th. The 8th lunch is left unfilled on purpose.
+      // The plan is saved on the 1st so its slots are valid; the ledger is read at day 9.
+      new LedgerService(clock(1), st).savePlan(plan());
+      LedgerService s = new LedgerService(clock(9), st);
+      add(s, Category.RENT, "300", false, "Rent");
+      add(s, Category.TRANSPORT, "28", false, "Bus pass");
+      Expense lunch = s.confirm(s.review(null), "8.50", FIRST.toString(), Category.FOOD, "Canteen lunch", false);
+      s.confirm(s.review(lunch), "8.20", FIRST.toString(), Category.FOOD, "Canteen lunch", false);
+      Expense rice = s.confirm(s.review(null), "7.90", MONTH.atDay(8).toString(), Category.FOOD, "Vegetable rice", true);
+      check(rice.id.equals("T004") && s.data().revisionCount() == 5 && s.budget().food() == 1610,
+          "statement ledger is set up");
+
+      // A receipt after the month-to-date cutoff: the 15th noodles must appear only in the
+      // completed-month report. The clock moves to the 16th so the future-date rule allows it.
+      LedgerService later = new LedgerService(clock(16), st);
+      Expense late = later.confirm(later.review(null), "8.00", MONTH.atDay(15).toString(), Category.FOOD,
+          "Friday noodles", true);
+      check(late.id.equals("T005") && later.data().revisionCount() == 6, "the late receipt exists");
+
+      // Month to date through 9 December: four receipts, RM 352.10.
+      MonthlyStatement partial = MonthlyStatement.forLedger(later, MONTH.atDay(9));
+      check(partial.cutoff.equals(MONTH.atDay(9)) && !partial.completedMonth, "month-to-date cutoff");
+      check(partial.totalSen == 34410 && partial.foodActualSen == 1610, "month-to-date totals");
+      check(partial.group(Category.FOOD).count() == 2, "corrections collapse to the latest revision");
+      check(partial.group(Category.FOOD).line(0).amountSen() == 820
+          && partial.group(Category.FOOD).line(0).revision() == 2, "the corrected lunch is reported");
+      // Rent and the bus pass are dated today (the 9th), the lunches the 1st and the 8th.
+      check(partial.week(0).totalSen() == 820 && partial.week(1).totalSen() == 33590,
+          "weekly totals clip at the cutoff");
+      Path partialPdf = out.resolve("month-to-date.pdf");
+      new StatementPdfRenderer(clock(9)).render(partial, partialPdf);
+      String partialText = read(partialPdf);
+      check(partialText.contains("Month to date - December 2026"), "month-to-date period label");
+      check(partialText.contains("through 9 Dec"), "month-to-date states its cutoff date");
+      check(!partialText.contains("T005") && !partialText.contains("Friday noodles"),
+          "receipts after the cutoff are excluded");
+      check(partialText.contains("Recorded spending was RM 344.10"), "month-to-date total in the summary");
+      check(count(partialText, "T003") == 1, "a corrected receipt appears once");
+
+      // Completed month: the same ledger reported through 31 December.
+      MonthlyStatement full = MonthlyStatement.forLedger(later, MONTH.atEndOfMonth());
+      check(full.completedMonth && full.cutoff.equals(MONTH.atEndOfMonth()), "completed-month cutoff");
+      check(full.totalSen == 35210 && full.weekCount() == 5, "completed-month totals and weeks");
+      Path fullPdf = out.resolve("completed-month.pdf");
+      new StatementPdfRenderer(clock(9)).render(full, fullPdf);
+      String fullText = read(fullPdf);
+      check(fullText.contains("December 2026"), "completed-month period label");
+      check(!fullText.contains("Month to date"), "a completed month is not labeled month to date");
+      check(fullText.contains("Vegetable rice") && fullText.contains("Friday noodles"),
+          "all receipts are listed for the completed month");
+      check(fullText.contains("Food spending was RM 7.90 below the original monthly target."),
+          "completed-month food variance summary");
+      check(read(partialPdf).equals(partialText), "re-rendering is deterministic");
+      check(Files.size(partialPdf) > 500 && Files.size(fullPdf) > 500, "both PDFs are written");
+
+      rejects(
+          IllegalArgumentException.class,
+          () -> MonthlyStatement.forLedger(later, MONTH.plusMonths(1).atDay(1)),
+          "cutoff outside the ledger month");
+      rejects(
+          IllegalArgumentException.class,
+          () -> MonthlyStatement.forLedger(null, MONTH.atDay(1)),
+          "a ledger is required");
+    }
+  }
+
+  private static String read(Path path) throws Exception {
+    return Files.readString(path, StandardCharsets.ISO_8859_1);
+  }
+
+  private static int count(String text, String pattern) {
+    int found = 0, at = 0;
+    while ((at = text.indexOf(pattern, at)) >= 0) {
+      found++;
+      at += pattern.length();
+    }
+    return found;
   }
 
   private static void removeTestDirectory(java.io.File f) {

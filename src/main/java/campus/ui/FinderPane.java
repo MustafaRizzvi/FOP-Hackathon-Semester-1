@@ -5,6 +5,7 @@ import static campus.ui.Style.*;
 import campus.model.*;
 import campus.service.*;
 import java.awt.*;
+import java.io.IOException;
 import java.time.*;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -12,6 +13,7 @@ import javax.swing.border.EmptyBorder;
 /** Screen 2: what can I spend, and where can I eat. */
 final class FinderPane extends JPanel {
   private final Desk desk;
+  private MealItem.Catalogue catalogue;
 
   FinderPane(Desk desk) {
     this.desk = desk;
@@ -29,7 +31,13 @@ final class FinderPane extends JPanel {
     log.setName("finder.log");
     Btn details = secondary("Budget details", desk::budgetDetails);
     details.setName("finder.details");
+    Btn browse = secondary("Browse Ondewei menu", () -> showOndewei(false));
+    browse.setName("finder.ondewei.menu");
+    Btn picks = secondary("Recommended for you", () -> showOndewei(true));
+    picks.setName("finder.ondewei.picks");
     page.put(buttons(log, details));
+    page.gap(8);
+    page.put(buttons(browse, picks));
     page.gap(14);
 
     // Messages that change what the numbers mean.
@@ -221,6 +229,22 @@ final class FinderPane extends JPanel {
     section(page, "Check hours before going", result.uncertain(), result, b);
     section(page, "Price unavailable", result.unpriced(), result, b);
     add(scroll(page));
+  }
+
+  private void showOndewei(boolean recommended) {
+    try {
+      if (catalogue == null) catalogue = MealFinder.loadOndewei();
+    } catch (IOException ex) {
+      Dialogs.info(this, "Ondewei menu unavailable", ex.getMessage());
+      return;
+    }
+
+    if (recommended) {
+      OndeweiPane.show(this, "Recommended for you",
+          OndeweiPane.recommendations(catalogue, desk.service.data().plan, desk.service.budget()));
+    } else {
+      OndeweiPane.show(this, "Browse Ondewei menu", OndeweiPane.browse(catalogue));
+    }
   }
 
   /** Banner: the next lunch, the trip, and the cap, on the light gradient hero card. */

@@ -4,9 +4,15 @@ import static campus.ui.Style.*;
 
 import campus.ai.Draft;
 import campus.model.*;
+import campus.report.StatementPdfRenderer;
 import campus.service.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.concurrent.ExecutionException;
 import javax.swing.*;
 import javax.swing.border.*;
 import javax.swing.table.AbstractTableModel;
@@ -75,6 +81,26 @@ final class LedgerPane extends JPanel {
 
     receipts.setName("ledger.receipts");
     page.put(receipts);
+    page.gap(16);
+
+    // Offline statement reports, saved as PDF.
+    Col reports = card();
+    reports.put(title("Download PDF"));
+    reports.gap(4);
+    reports.put(
+        note("Offline statements of this month's ledger. Nothing is saved until you pick a file."));
+    reports.gap(10);
+    Btn monthToDate = primary("Month to date", () -> export(false));
+    monthToDate.setName("ledger.pdf.partial");
+    monthToDate.setToolTipText(
+        "Report through " + date(desk.service.today()) + ". Available any day of the month.");
+    Btn fullMonth = secondary("Completed month", () -> export(true));
+    fullMonth.setName("ledger.pdf.full");
+    fullMonth.setToolTipText(
+        "Report the whole month, " + month(p.month) + ". Choose it once the month has ended.");
+    reports.put(buttons(monthToDate, fullMonth));
+    page.put(reports);
+
     add(scroll(page));
     show(filter);
   }
@@ -128,6 +154,85 @@ final class LedgerPane extends JPanel {
     desk.ledgerSelected = null;
     show(c);
     SwingUtilities.invokeLater(() -> receipts.scrollRectToVisible(new Rectangle(0, 0, receipts.getWidth(), Math.min(receipts.getHeight(), 300))));
+  }
+
+  /**
+   * Offline PDF export. A month-to-date report cuts off at today; a completed-month report covers
+   * the whole month and is clearly labeled as such.
+   */
+  private void export(boolean completedMonth) {
+    MonthData data = desk.service.data();
+    if (data == null || data.plan == null) {
+      Dialogs.info(this, "Download PDF", "Save the monthly plan first; there is nothing to report.");
+      return;
+    }
+    YearMonth month = data.plan.month;
+    LocalDate cutoff =
+        completedMonth ? month.atEndOfMonth() : desk.service.today();
+    if (!completedMonth && cutoff.isAfter(month.atEndOfMonth())) cutoff = month.atEndOfMonth();
+    MonthlyStatement report;
+    try {
+      report = MonthlyStatement.forLedger(desk.service, cutoff);
+    } catch (IllegalArgumentException ex) {
+      Dialogs.info(this, "Download PDF", ex.getMessage());
+      return;
+    }
+    String kind = completedMonth ? "completed-month" : "month-to-date";
+    JFileChooser chooser = new JFileChooser();
+    chooser.setSelectedFile(
+        new java.io.File("Lunch-Ledger-" + month + "-" + kind + ".pdf"));
+    if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+    Path path = chooser.getSelectedFile().toPath();
+    if (!path.toString().toLowerCase().endsWith(".pdf"))
+      path = path.resolveSibling(path.getFileName() + ".pdf");
+    if (Files.exists(path)
+        && !Dialogs.confirm(
+            this,
+            "Save report",
+            "Replace " + path.getFileName() + "?",
+            "Replace",
+            "Cancel")) return;
+    renderPdf(report, path, completedMonth, month, cutoff);
+  }
+
+  private void renderPdf(
+      MonthlyStatement statement, Path path, boolean completedMonth, YearMonth month,
+      LocalDate cutoff) {
+    StatementPdfRenderer renderer = new StatementPdfRenderer();
+    java.util.function.Consumer<String> done =
+        label ->
+            Dialogs.info(
+                LedgerPane.this,
+                "PDF saved",
+                path + "\n\n"
+                    + (completedMonth
+                        ? "Completed-month statement for " + month + "."
+                        : "Month-to-date statement through " + cutoff + "."));
+    new SwingWorker<Void, Void>() {
+      @Override
+      protected Void doInBackground() throws Exception {
+        renderer.render(statement, path);
+        return null;
+      }
+
+      @Override
+      protected void done() {
+        try {
+          get();
+          done.accept("saved");
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
+        } catch (ExecutionException ex) {
+          Throwable cause = ex.getCause();
+          Dialogs.info(
+              LedgerPane.this,
+              "Could not save report",
+              cause instanceof java.io.IOException io && io.getMessage() != null
+                  ? io.getMessage()
+                  : String.valueOf(cause));
+        }
+      }
+    }.execute();
   }
 
   private void show(Category only) {

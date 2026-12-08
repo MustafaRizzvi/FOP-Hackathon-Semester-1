@@ -1,11 +1,149 @@
 package campus.service;
 
 import campus.model.*;
+import campus.model.MealItem.Catalogue;
+import campus.model.MealItem.CatalogueItem;
+import campus.model.MealItem.CatalogueOutlet;
+import java.io.IOException;
+import java.text.Normalizer;
 import java.time.*;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Locale;
 
 public final class MealFinder {
+  public static Catalogue loadOndewei() throws IOException {
+    try (var outlets = MealFinder.class.getResourceAsStream("/ondewei/outlets.csv");
+         var menu = MealFinder.class.getResourceAsStream("/ondewei/menu.csv")) {
+      if (outlets == null || menu == null) throw new IOException("Ondewei menu resources are missing.");
+      return MealItem.readCatalogue(outlets, menu);
+    }
+  }
+
+  public record CatalogueFilter(
+      String query, String outletId, String location, String type, String category, Long maxPriceSen) {}
+
+  public record CatalogueGroup(CatalogueOutlet outlet, CatalogueItem[] items, int itemCount) {}
+
+  public record CatalogueResult(CatalogueGroup[] groups, int groupCount, int itemCount) {}
+
+  public enum Taste {
+    RICE("Rice", "rice|nasi|biryani|briyani"),
+    NOODLES("Noodles & pasta", "noodles?|mee|mi|bihun|kueyteow|kuey teow|maggi|pasta|spaghetti|ramen"),
+    WRAP("Wraps", "wraps?|shawarma|kebab|burrito"),
+    FRUIT("Fruit", "fruits?|buah"),
+    BURGER("Burgers", "burgers?"),
+    ROTI("Roti & flatbreads", "roti|naan|chapati|murtabak"),
+    PIZZA("Pizza", "pizza"),
+    SOUP("Soups", "soups?|sup|tomyam|tom yam");
+
+    private final String label;
+    private final java.util.regex.Pattern words;
+    Taste(String label, String words) {
+      this.label = label;
+      this.words = java.util.regex.Pattern.compile("\\b(?:" + words + ")\\b");
+    }
+    public String toString() { return label; }
+    boolean matches(String text) { return words.matcher(text).find(); }
+  }
+
+  public record Pick(CatalogueItem item, CatalogueOutlet outlet, Taste taste) {}
+
+  /** Taste matches are inferred from menu wording. The export supplies no verified dietary tags. */
+  public static Pick[] recommend(Catalogue catalogue, Plan plan, Taste[] favourites, Long ceiling) {
+    return recommend(catalogue, plan.categories, plan.tags, favourites, ceiling);
+  }
+
+  private static Pick[] recommend(Catalogue catalogue, String categories, String tags,
+      Taste[] favourites, Long ceiling) {
+    if (!"ANY".equals(tags)) return new Pick[0];
+    Pick[] found = new Pick[catalogue.itemCount()];
+    int count = 0;
+    for (int i = 0; i < catalogue.itemCount(); i++) {
+      CatalogueItem item = catalogue.items()[i];
+      if (!"Makanan".equalsIgnoreCase(item.type()) || item.priceSen() < 0
+          || (ceiling != null && item.priceSen() > ceiling)) continue;
+      String wording = normalize(item.name() + " " + item.category());
+      Taste reason = null;
+      boolean allowed = "ANY".equals(categories);
+      for (Taste taste : Taste.values()) {
+        if (!taste.matches(wording)) continue;
+        if (contains(categories, taste.name())) allowed = true;
+        boolean favourite = favourites.length == 0
+            && ("ANY".equals(categories) || contains(categories, taste.name()));
+        for (Taste selected : favourites) if (selected == taste) favourite = true;
+        if (reason == null && favourite) reason = taste;
+      }
+      if (!allowed || reason == null) continue;
+      for (int j = 0; j < catalogue.outletCount(); j++) {
+        CatalogueOutlet outlet = catalogue.outlets()[j];
+        if (outlet.id().equals(item.outletId())) {
+          found[count++] = new Pick(item, outlet, reason);
+          break;
+        }
+      }
+    }
+    Arrays.sort(found, 0, count, Comparator.comparingLong((Pick p) -> p.item().priceSen())
+        .thenComparing(p -> p.outlet().name()).thenComparing(p -> p.item().name())
+        .thenComparing(p -> p.item().id()));
+    return Arrays.copyOf(found, count);
+  }
+
+  /** Full catalogue browsing is independent of the next lunch slot and saved plan filters. */
+  public static CatalogueResult browse(Catalogue catalogue, CatalogueFilter filter) {
+    String search = normalize(filter.query()).strip();
+    String[] words = search.isEmpty() ? new String[0] : search.split("\\s+");
+    CatalogueGroup[] groups = new CatalogueGroup[catalogue.outletCount()];
+    int groupCount = 0;
+    int itemCount = 0;
+    for (int i = 0; i < catalogue.outletCount(); i++) {
+      CatalogueOutlet outlet = catalogue.outlets()[i];
+      if (!selected(filter.outletId(), outlet.id())
+          || !selected(filter.location(), outlet.location())) continue;
+      String outletText = normalize(outlet.name()) + " " + normalize(outlet.location());
+      CatalogueItem[] matches = new CatalogueItem[8];
+      int count = 0;
+      for (int j = 0; j < catalogue.itemCount(); j++) {
+        CatalogueItem item = catalogue.items()[j];
+        if (!item.outletId().equals(outlet.id())) continue;
+        if (!selected(filter.type(), item.type()) || !selected(filter.category(), item.category())) {
+          continue;
+        }
+        if (filter.maxPriceSen() != null
+            && (item.priceSen() < 0 || item.priceSen() > filter.maxPriceSen())) continue;
+        if (words.length > 0 && !includesWords(
+            outletText + " " + normalize(item.name()) + " " + normalize(item.category()), words)) {
+          continue;
+        }
+        if (count == matches.length) matches = Arrays.copyOf(matches, count * 2);
+        matches[count++] = item;
+      }
+      if (count == 0) continue;
+      groups[groupCount++] = new CatalogueGroup(outlet, matches, count);
+      itemCount += count;
+    }
+    return new CatalogueResult(groups, groupCount, itemCount);
+  }
+
+  private static boolean includesWords(String value, String[] words) {
+    for (String word : words) if (!value.contains(word)) return false;
+    return true;
+  }
+
+  private static boolean selected(String selection, String value) {
+    return !specified(selection) || selection.equals(value);
+  }
+
+  private static boolean specified(String selection) {
+    return selection != null && !selection.isBlank();
+  }
+
+  private static String normalize(String text) {
+    if (text == null) return "";
+    return Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+        .replaceAll("\\p{M}+", "");
+  }
+
   public record Result(
       LocalDateTime arrival,
       MealItem[] open,

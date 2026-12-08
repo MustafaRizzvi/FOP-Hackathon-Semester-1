@@ -14,7 +14,7 @@ import javax.swing.table.AbstractTableModel;
 final class Dialogs {
   private Dialogs() {}
 
-  private static JDialog make(Component parent, String title) {
+  static JDialog make(Component parent, String title) {
     Window w = parent instanceof Window win ? win : SwingUtilities.getWindowAncestor(parent);
     JDialog d = new JDialog(w, title, Dialog.ModalityType.APPLICATION_MODAL);
     d.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);

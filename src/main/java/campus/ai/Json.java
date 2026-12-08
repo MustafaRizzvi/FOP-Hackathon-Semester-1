@@ -19,6 +19,18 @@ final class Json {
     return count;
   }
 
+  boolean has(String key) {
+    if (kind != '{') return false;
+    for (int i = 0; i < count; i++) if (key.equals(names[i])) return true;
+    return false;
+  }
+
+  boolean hasExactlyFields(String[] expected) {
+    if (kind != '{' || expected == null || count != expected.length) return false;
+    for (int i = 0; i < expected.length; i++) if (!has(expected[i])) return false;
+    return true;
+  }
+
   Json at(int i) {
     if (i < 0 || i >= count) throw bad();
     return children[i];

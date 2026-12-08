@@ -7,6 +7,7 @@ import campus.model.*;
 import campus.service.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import javax.swing.*;
 import javax.swing.border.*;
@@ -22,6 +23,7 @@ final class ChatPane extends JPanel {
   private ChatInterpreter.Split pending;
   private SwingWorker<ChatInterpreter.Reply, Void> worker;
   private JComponent busyBubble;
+  private long generation;
 
   ChatPane(Desk desk) {
     this.desk = desk;
@@ -241,6 +243,7 @@ final class ChatPane extends JPanel {
   }
 
   private void reset() {
+    generation++;
     if (worker != null) worker.cancel(true);
     worker = null;
     pending = null;
@@ -249,12 +252,10 @@ final class ChatPane extends JPanel {
 
   private void cancel() {
     boolean wasBusy = worker != null;
-    if (worker != null) worker.cancel(true);
-    worker = null;
+    reset();
     removeBusy();
-    if (wasBusy || pending != null)
+    if (wasBusy)
       addAssistant("Draft cancelled. No expense was recorded.");
-    pending = null;
     idle();
     input.requestFocusInWindow();
   }
@@ -279,6 +280,7 @@ final class ChatPane extends JPanel {
     status.setForeground(MUTED);
     var split = pending;
     var day = desk.service.today();
+    final long requestGeneration = generation;
     addUser(message);
     input.setText("");
     input.setEnabled(false);
@@ -300,7 +302,8 @@ final class ChatPane extends JPanel {
 
           @Override
           protected void done() {
-            if (worker != this || isCancelled() || !desk.isDisplayable()) return;
+            if (worker != this || generation != requestGeneration || isCancelled()
+                || !desk.isDisplayable()) return;
             worker = null;
             removeBusy();
             try {
@@ -317,10 +320,16 @@ final class ChatPane extends JPanel {
             } catch (InterruptedException ex) {
               Thread.currentThread().interrupt();
               reset();
+            } catch (CancellationException ex) {
+              reset();
             } catch (ExecutionException ex) {
               Throwable cause = ex.getCause();
               String why =
-                  cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+                  cause instanceof ChatInterpreter.ManualReviewFailure failure
+                      ? failureMessage((Exception) failure)
+                      : cause.getMessage() == null
+                          ? cause.getClass().getSimpleName()
+                          : cause.getMessage();
               addError(why + " You can enter the details manually.");
               idle();
               manual("Could not interpret the message. " + why);
@@ -328,6 +337,16 @@ final class ChatPane extends JPanel {
           }
         };
     worker.execute();
+  }
+
+  /**
+   * The first line states the problem; the recovery lines (original message, message to recover)
+   * stay out of the manual form notice so it remains readable.
+   */
+  private static String failureMessage(Exception failure) {
+    String text = failure.getMessage();
+    int cut = text.indexOf('\n');
+    return cut < 0 ? text : text.substring(0, cut);
   }
 
   private void manual(String notice) {
