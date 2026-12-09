@@ -2,6 +2,7 @@ package campus.service;
 
 import campus.model.*;
 import java.time.YearMonth;
+import java.util.List;
 
 /** One Java-issued authorisation for the confirm button. A draft has no storage privileges. */
 public final class Review {
@@ -11,7 +12,9 @@ public final class Review {
   final YearMonth month;
   final Long splitAmount;
   final Category splitCategory;
+  List<String> orderItems = List.of();
   boolean used;
+  Expense chatReceipt;
 
   Review(
       LedgerService owner, YearMonth month, Expense e, Long splitAmount, Category splitCategory) {

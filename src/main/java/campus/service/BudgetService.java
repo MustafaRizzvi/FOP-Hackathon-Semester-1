@@ -74,7 +74,7 @@ public final class BudgetService {
         p.allowance - Math.max(p.rent, rent) - Math.max(p.commute, transit) - food - other;
     long available = Math.max(0, balance);
     return new Budget(
-        Math.max(start, 0),
+        data.originalFoodTarget,
         Math.max(-start, 0),
         balance,
         count,

@@ -3,6 +3,7 @@ package campus.ui;
 import static campus.ui.Style.*;
 
 import campus.ai.Draft;
+import campus.ai.StatementSummary;
 import campus.model.*;
 import campus.report.StatementPdfRenderer;
 import campus.service.*;
@@ -83,12 +84,12 @@ final class LedgerPane extends JPanel {
     page.put(receipts);
     page.gap(16);
 
-    // Offline statement reports, saved as PDF.
+    // Statement reports, saved as PDF.
     Col reports = card();
     reports.put(title("Download PDF"));
     reports.gap(4);
     reports.put(
-        note("Offline statements of this month's ledger. Nothing is saved until you pick a file."));
+        note("Statements of this month's ledger with an AI spending summary when available."));
     reports.gap(10);
     Btn monthToDate = primary("Month to date", () -> export(false));
     monthToDate.setName("ledger.pdf.partial");
@@ -157,7 +158,7 @@ final class LedgerPane extends JPanel {
   }
 
   /**
-   * Offline PDF export. A month-to-date report cuts off at today; a completed-month report covers
+   * A month-to-date report cuts off at today; a completed-month report covers
    * the whole month and is clearly labeled as such.
    */
   private void export(boolean completedMonth) {
@@ -192,12 +193,12 @@ final class LedgerPane extends JPanel {
             "Replace " + path.getFileName() + "?",
             "Replace",
             "Cancel")) return;
-    renderPdf(report, path, completedMonth, month, cutoff);
+    renderPdf(report, data, path, completedMonth, month, cutoff);
   }
 
   private void renderPdf(
-      MonthlyStatement statement, Path path, boolean completedMonth, YearMonth month,
-      LocalDate cutoff) {
+      MonthlyStatement statement, MonthData reportMonth, Path path, boolean completedMonth,
+      YearMonth month, LocalDate cutoff) {
     StatementPdfRenderer renderer = new StatementPdfRenderer();
     java.util.function.Consumer<String> done =
         label ->
@@ -211,7 +212,9 @@ final class LedgerPane extends JPanel {
     new SwingWorker<Void, Void>() {
       @Override
       protected Void doInBackground() throws Exception {
-        renderer.render(statement, path);
+        SpendingSummary spending = SpendingSummary.forStatement(statement, desk.service, reportMonth);
+        String summary = StatementSummary.generate(desk.interpreter, statement, spending);
+        renderer.render(statement, summary, spending.flags(), path);
         return null;
       }
 

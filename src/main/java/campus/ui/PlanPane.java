@@ -9,7 +9,7 @@ import java.time.*;
 import javax.swing.*;
 import javax.swing.border.*;
 
-/** Screen 1: enter commitments, preferences and lunch dates, check the sum, then lock the plan. */
+/** Enter commitments, preferences and lunch dates, then review and save the plan. */
 final class PlanPane extends JPanel {
   private final Desk desk;
   private final LocalDate today;
@@ -112,9 +112,9 @@ final class PlanPane extends JPanel {
       allowanceKpi.set("—", "Enter your commitments.", MUTED);
       poolKpi.set("—", "Allowance minus rent and commute.", MUTED);
       capKpi.set("—", "Needs a food budget and lunch dates.", MUTED);
-      calc.setText("Enter allowance, rent, commute cost and travel time to see your food budget.");
+      calc.setText("Enter allowance, rent and commute cost to see your food budget.");
       calc.setForeground(MUTED);
-      calcDetail.setText("Saving locks the allowance, rent, commute and lunch dates for " + month(month) + ".");
+      calcDetail.setText("Saving records the original food target for " + month(month) + ".");
       return;
     }
     allowanceKpi.set(rm(p.plan().allowance), "Before rent and commute.", INK);
@@ -128,12 +128,12 @@ final class PlanPane extends JPanel {
         p.budget().remaining() == 0 ? MUTED : Theme.OK_FG);
     calc.setForeground(p.bad() ? BAD : INK);
     calc.setText(p.line());
-    calcDetail.setText(p.detail() + "  Saving locks this plan for " + month(month) + ".");
+    calcDetail.setText(p.detail() + "  Saving records the original food target for " + month(month) + ".");
     invalidateTree(calc.getParent());
     calc.getParent().revalidate();
   }
 
-  /** The lock-in step shared with onboarding: show the sum, then save off the Swing thread. */
+  /** Shows the sum before saving the initial plan off the Swing thread. */
   static void review(Desk desk, PlanForm form) {
     form.banner().hideMessage();
     Plan p = form.collect(true);
@@ -143,7 +143,7 @@ final class PlanPane extends JPanel {
     Col c = new Col();
     c.put(label("Review monthly plan", 20, Font.BOLD, INK));
     c.gap(4);
-    c.put(note("Check the sum, then save. The original plan cannot be changed afterwards."));
+    c.put(note("Check the sum, then save. You can edit your plan from Profile."));
     c.gap(14);
     Dialogs.Rows rows =
         new Dialogs.Rows()
@@ -177,8 +177,6 @@ final class PlanPane extends JPanel {
         note(
             pretty(p.mode.name())
                 + " · "
-                + p.minutes
-                + " min one way · "
                 + names(p.categories)
                 + " food · "
                 + names(p.tags)
@@ -187,9 +185,9 @@ final class PlanPane extends JPanel {
     c.put(
         new Banner(
             false,
-            "Saving locks the allowance, rent, commute and lunch dates for "
+            "Saving records the original food target for "
                 + month(month)
-                + ". Your original food target stays visible for the whole month."));
+                + ". Profile edits update your budget for the remaining lunches."));
     Banner problem = new Banner(true);
     c.gap(10);
     c.put(problem);
@@ -204,7 +202,7 @@ final class PlanPane extends JPanel {
         e ->
             desk.save(
                 d,
-                () -> desk.service.savePlan(p),
+                () -> desk.service.savePlan(p, desk.profile()),
                 new Desk.Outcome() {
                   public void busy(boolean on) {
                     save.setEnabled(!on);
@@ -252,7 +250,7 @@ final class PlanPane extends JPanel {
     d.setVisible(true);
   }
 
-  // ---------------------------------------------------------------- locked view
+  // ---------------------------------------------------------------- saved view
 
   private JComponent savedView() {
     Plan p = desk.service.data().plan;
@@ -262,9 +260,9 @@ final class PlanPane extends JPanel {
     page.put(
         new Banner(
             false,
-            "Plan locked for "
+            "Monthly plan for "
                 + month(p.month)
-                + ". The original target stays visible so you can compare it with what you spend."));
+                + ". Edit commitments, meal preferences and lunch dates in Profile."));
     page.gap(14);
     Grid metrics = grid(3, 12);
     metrics.add(metric("Allowance", rm(p.allowance), null, INK));
@@ -287,7 +285,6 @@ final class PlanPane extends JPanel {
         new Dialogs.Rows()
             .add("Rent", rm(p.rent))
             .add("Commute · " + pretty(p.mode.name()), rm(p.commute))
-            .add("Travel, one way", p.minutes + " min")
             .add("Food categories", names(p.categories))
             .add("Dietary tags", names(p.tags)));
     left.gap(14);

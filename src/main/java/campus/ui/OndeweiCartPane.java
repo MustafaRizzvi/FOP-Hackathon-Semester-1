@@ -2,7 +2,10 @@ package campus.ui;
 
 import static campus.ui.Style.*;
 
+import campus.ai.Draft;
+import campus.model.Category;
 import campus.model.MealItem.Catalogue;
+import campus.model.Money;
 import campus.model.ValidationException;
 import campus.service.MealFinder.MealPlan;
 import java.awt.BorderLayout;
@@ -21,16 +24,21 @@ final class OndeweiCartPane extends JPanel {
   private final Wrap outlet = note("");
   private final Wrap error = note("");
   private final JLabel total = label("", 18, Font.BOLD, INK);
+  private final Btn logExpense = primary("Log cart expense", null);
   private final JSpinner quantity = new JSpinner(
       new SpinnerNumberModel(1, 1, MealPlan.MAX_QUANTITY, 1));
 
-  static void show(Component owner, Catalogue catalogue, MealPlan cart) {
+  static void show(Component owner, Catalogue catalogue, MealPlan cart, Desk desk) {
     JDialog dialog = Dialogs.make(owner, "Ondewei cart");
     OndeweiCartPane pane = new OndeweiCartPane(catalogue, cart);
     JPanel content = new JPanel(new BorderLayout());
     content.setBackground(BG);
     content.add(pane, BorderLayout.CENTER);
-    JPanel close = buttons(primary("Close", dialog::dispose));
+    pane.logExpense.setName("ondewei.cart.log");
+    pane.logExpense.addActionListener(e -> {
+      if (pane.logCartExpense(desk)) dialog.dispose();
+    });
+    JPanel close = buttons(pane.logExpense, secondary("Close", dialog::dispose));
     close.setBorder(new EmptyBorder(0, 22, 18, 22));
     content.add(close, BorderLayout.SOUTH);
     dialog.setContentPane(content);
@@ -87,6 +95,24 @@ final class OndeweiCartPane extends JPanel {
     refreshSummary();
   }
 
+  private boolean logCartExpense(Desk desk) {
+    String description = cart.count() == 1
+        ? cart.line(0).item().name() + " (" + outletName() + ")"
+        : "Ondewei order from " + outletName();
+    if (description.codePointCount(0, description.length()) > 120)
+      description = description.substring(0, description.offsetByCodePoints(0, 120));
+    Draft draft = new Draft(Money.digits(cart.totalSen()), desk.service.today().toString(),
+        description, Category.FOOD);
+    var itemIds = new java.util.ArrayList<String>();
+    for (int i = 0; i < cart.count(); i++) itemIds.add(cart.line(i).item().id());
+    ReviewDialog review = new ReviewDialog(desk, draft, null, desk.service.reviewCart(itemIds),
+        "Review expense", "Check the amount you actually paid, including any fees.");
+    if (!review.open()) return false;
+    while (cart.count() > 0) cart.remove(cart.count() - 1);
+    desk.showPage(Desk.FINDER);
+    return true;
+  }
+
   private int selectedRow() {
     int row = items.getSelectedRow();
     return row < 0 ? -1 : items.convertRowIndexToModel(row);
@@ -120,6 +146,7 @@ final class OndeweiCartPane extends JPanel {
     error.setText("");
     outlet.setText(cart.count() == 0 ? "Your cart is empty." : outletName());
     total.setText("Estimated total  " + rm(cart.totalSen()));
+    logExpense.setEnabled(cart.totalSen() > 0);
   }
 
   private String outletName() {

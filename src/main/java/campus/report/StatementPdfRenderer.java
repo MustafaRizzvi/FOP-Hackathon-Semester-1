@@ -6,6 +6,7 @@ import campus.model.Money;
 import campus.model.Plan;
 import campus.service.LedgerService;
 import campus.service.MonthlyStatement;
+import campus.service.SpendingSummary;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -18,6 +19,8 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -52,12 +55,18 @@ public final class StatementPdfRenderer {
   /** Writes a statement using a supplied closing summary. */
   public void render(MonthlyStatement statement, String finalSummary, Path destination)
       throws IOException {
+    render(statement, finalSummary, List.of(), destination);
+  }
+
+  /** Writes the closing summary and locally calculated review flags. */
+  public void render(MonthlyStatement statement, String finalSummary,
+      List<SpendingSummary.Flag> flags, Path destination) throws IOException {
     validate(statement, destination);
     if (finalSummary == null || finalSummary.isBlank())
       throw new IllegalArgumentException("The statement summary must contain text.");
 
     Report report = new Report(statement);
-    report.build(finalSummary);
+    report.build(finalSummary, flags);
     byte[] pdf = report.pdf();
     Path absolute = destination.toAbsolutePath();
     Path parent = absolute.getParent();
@@ -138,13 +147,14 @@ public final class StatementPdfRenderer {
                   .getDisplayName(TextStyle.SHORT, Locale.ENGLISH) + ")");
     }
 
-    void build(String summary) {
+    void build(String summary, List<SpendingSummary.Flag> flags) {
       newPage(false, null);
       drawHeader();
       drawOverview();
       drawCategoryChart();
       drawWeeklyChart();
       drawReceipts();
+      if (!flags.isEmpty()) drawFlags(flags);
       drawSummary(summary);
     }
 
@@ -272,11 +282,29 @@ public final class StatementPdfRenderer {
       y += 21;
     }
 
+    private void drawFlags(List<SpendingSummary.Flag> flags) {
+      ensureSpace(76, null);
+      section("Purchases for review");
+      drawParagraph(SpendingSummary.rule());
+      for (var flag : flags) {
+        var receipt = flag.receipt();
+        ensureSpace(30, null);
+        drawParagraph(receipt.date() + " | " + receipt.id() + " | " + categoryName(receipt.category())
+            + " | " + Money.rm(receipt.amountSen()) + " vs. " + flag.medianRm()
+            + " median (" + flag.historyCount() + " prior receipts)");
+      }
+      y += 8;
+    }
+
     private void drawSummary(String summary) {
       if (y + 76 > PAGE_HEIGHT - 48) newPage(true, null);
       y += 2;
       section("Final spending summary");
-      Wrapped wrapped = wrap(clean(summary), 94);
+      drawParagraph(summary);
+    }
+
+    private void drawParagraph(String paragraph) {
+      Wrapped wrapped = wrap(clean(paragraph), 94);
       for (int i = 0; i < wrapped.count; i++) {
         if (y + 16 > PAGE_HEIGHT - 48) newPage(true, null);
         text(LEFT, y + 10, 9, false, wrapped.lines[i], 0.24, 0.3, 0.26);
@@ -439,6 +467,7 @@ public final class StatementPdfRenderer {
         int space = value.lastIndexOf(' ', end);
         if (space > start) end = space;
       }
+      if (count == lines.length) lines = Arrays.copyOf(lines, count * 2);
       lines[count++] = value.substring(start, end).strip();
       start = end;
       while (start < value.length() && value.charAt(start) == ' ') start++;

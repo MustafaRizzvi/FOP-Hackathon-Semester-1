@@ -7,9 +7,15 @@ import campus.model.MealItem.CatalogueOutlet;
 import java.io.IOException;
 import java.text.Normalizer;
 import java.time.*;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public final class MealFinder {
   public static Catalogue loadOndewei() throws IOException {
@@ -47,21 +53,58 @@ public final class MealFinder {
     boolean matches(String text) { return words.matcher(text).find(); }
   }
 
+  public static Set<String> previouslyBought(Catalogue catalogue, List<MonthData> history) {
+    var purchased = new HashSet<String>();
+    var descriptions = new HashMap<String, Set<String>>();
+    for (int i = 0; i < catalogue.outletCount(); i++) {
+      CatalogueOutlet outlet = catalogue.outlets()[i];
+      for (int j = 0; j < catalogue.itemCount(); j++) {
+        CatalogueItem item = catalogue.items()[j];
+        if (!item.outletId().equals(outlet.id())) continue;
+        descriptions.computeIfAbsent(normalize(item.name()), key -> new HashSet<>()).add(item.id());
+        String receipt = item.name() + " (" + outlet.name() + ")";
+        descriptions.computeIfAbsent(normalize(receipt), key -> new HashSet<>()).add(item.id());
+      }
+    }
+    for (MonthData month : history) {
+      for (int i = 0; i < month.revisionCount(); i++) {
+        Expense expense = month.row(i);
+        if (expense.category != Category.FOOD || month.latest(expense.id) != expense) continue;
+        List<String> items = month.orderItems(expense.id);
+        if (!items.isEmpty()) purchased.addAll(items);
+        else {
+          Set<String> matches = descriptions.get(normalize(expense.description));
+          if (matches != null && matches.size() == 1) purchased.addAll(matches);
+        }
+      }
+    }
+    var availableIds = new HashSet<String>();
+    for (int i = 0; i < catalogue.itemCount(); i++) availableIds.add(catalogue.items()[i].id());
+    purchased.retainAll(availableIds);
+    return purchased;
+  }
+
   public record Pick(CatalogueItem item, CatalogueOutlet outlet, Taste taste) {}
 
   /** Taste matches are inferred from menu wording. The export supplies no verified dietary tags. */
   public static Pick[] recommend(Catalogue catalogue, Plan plan, Taste[] favourites, Long ceiling) {
-    return recommend(catalogue, plan.categories, plan.tags, favourites, ceiling);
+    return recommend(catalogue, plan, favourites, ceiling, null);
+  }
+
+  public static Pick[] recommend(Catalogue catalogue, Plan plan, Taste[] favourites, Long ceiling,
+      Set<String> purchases) {
+    return recommend(catalogue, plan.categories, plan.tags, favourites, ceiling, purchases);
   }
 
   private static Pick[] recommend(Catalogue catalogue, String categories, String tags,
-      Taste[] favourites, Long ceiling) {
-    if (!"ANY".equals(tags)) return new Pick[0];
+      Taste[] favourites, Long ceiling, Set<String> purchases) {
+    if (!"ANY".equals(tags) && purchases == null) return new Pick[0];
     Pick[] found = new Pick[catalogue.itemCount()];
     int count = 0;
     for (int i = 0; i < catalogue.itemCount(); i++) {
       CatalogueItem item = catalogue.items()[i];
-      if (!"Makanan".equalsIgnoreCase(item.type()) || item.priceSen() < 0
+      if ((purchases == null ? !"Makanan".equalsIgnoreCase(item.type()) : !purchases.contains(item.id()))
+          || item.priceSen() < 0
           || (ceiling != null && item.priceSen() > ceiling)) continue;
       String wording = normalize(item.name() + " " + item.category());
       Taste reason = null;
@@ -74,7 +117,8 @@ public final class MealFinder {
         for (Taste selected : favourites) if (selected == taste) favourite = true;
         if (reason == null && favourite) reason = taste;
       }
-      if (!allowed || reason == null) continue;
+      if (!allowed && (purchases == null || favourites.length > 0)) continue;
+      if (favourites.length > 0 && reason == null) continue;
       for (int j = 0; j < catalogue.outletCount(); j++) {
         CatalogueOutlet outlet = catalogue.outlets()[j];
         if (outlet.id().equals(item.outletId())) {
@@ -87,6 +131,58 @@ public final class MealFinder {
         .thenComparing(p -> p.outlet().name()).thenComparing(p -> p.item().name())
         .thenComparing(p -> p.item().id()));
     return Arrays.copyOf(found, count);
+  }
+
+  public record ChatDish(CatalogueItem item, CatalogueOutlet outlet) {}
+
+  public static List<String> chatLocations(Catalogue catalogue, String area) {
+    String query = normalize(area).replaceAll("[^a-z0-9]+", " ").strip();
+    if (query.isEmpty()) return List.of();
+    var found = new LinkedHashSet<String>();
+    String campus = query.replace(" ", "");
+    boolean college = campus.matches("kk[0-9]+");
+    for (int i = 0; i < catalogue.outletCount(); i++) {
+      String location = catalogue.outlets()[i].location();
+      String normalized = normalize(location).replaceAll("[^a-z0-9]+", " ").strip();
+      if (normalized.equals(query)) return List.of(location);
+      if ((" " + normalized + " ").contains(" " + query + " ")
+          || (college && normalized.replaceFirst("^kk +", "kk").startsWith(campus + " ")))
+        found.add(location);
+    }
+    return List.copyOf(found);
+  }
+
+  public static List<ChatDish> chatDishes(
+      Catalogue catalogue, String keyword, List<String> locations, Long ceiling, Plan plan,
+      Taste taste, String type, boolean matchItemName) {
+    String categories = plan == null || matchItemName ? "ANY" : plan.categories;
+    String tags = plan == null ? "ANY" : plan.tags;
+    if (!"ANY".equals(tags)) return List.of();
+    var eligible = new HashSet<CatalogueItem>();
+    boolean filterTaste = taste != null || (!"Minuman".equals(type) && !"ANY".equals(categories));
+    if (filterTaste) {
+      Taste[] favourites = taste == null ? new Taste[0] : new Taste[] {taste};
+      for (Pick pick : recommend(catalogue, categories, tags, favourites, ceiling, null))
+        eligible.add(pick.item());
+    }
+    String[] nameWords = matchItemName ? normalize(keyword).strip().split("\\s+") : new String[0];
+    List<ChatDish> dishes = new ArrayList<>();
+    for (String location : locations.isEmpty() ? List.of("") : locations) {
+      var browsed = browse(catalogue, new CatalogueFilter(keyword, null, location, type, null, ceiling));
+      for (int i = 0; i < browsed.groupCount(); i++) {
+        var group = browsed.groups()[i];
+        for (int j = 0; j < group.itemCount(); j++) {
+          var item = group.items()[j];
+          if (item.priceSen() >= 0 && (!filterTaste || eligible.contains(item))
+              && includesWords(normalize(item.name()), nameWords))
+            dishes.add(new ChatDish(item, group.outlet()));
+        }
+      }
+    }
+    dishes.sort(Comparator.comparingLong((ChatDish dish) -> dish.item().priceSen())
+        .thenComparing(dish -> dish.outlet().name()).thenComparing(dish -> dish.item().name())
+        .thenComparing(dish -> dish.item().id()));
+    return dishes;
   }
 
   public record MealLine(CatalogueItem item, int quantity) {
@@ -246,6 +342,16 @@ public final class MealFinder {
     LocalDate date = budget.next();
     LocalDateTime arrival =
         date == null ? null : date.atTime(departure).plusMinutes(data.plan.minutes);
+    return findAt(data, budget, arrival);
+  }
+
+  public static Result findAtLunchTime(MonthData data, BudgetService.Budget budget, LocalTime lunchTime) {
+    LocalDate next = budget.next();
+    return findAt(data, budget, next == null ? null : next.atTime(lunchTime));
+  }
+
+  private static Result findAt(MonthData data, BudgetService.Budget budget, LocalDateTime arrival) {
+    LocalDate date = budget.next();
     int size = data.itemCount();
     MealItem[] open = new MealItem[size],
         uncertain = new MealItem[size],

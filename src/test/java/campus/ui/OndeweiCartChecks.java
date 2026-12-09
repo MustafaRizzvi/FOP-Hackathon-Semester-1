@@ -19,6 +19,24 @@ public final class OndeweiCartChecks {
         "ANY", "ANY", new LocalDate[] {lunch}, 1, true);
     var budget = BudgetService.calculate(new MonthData(plan), lunch);
 
+    var historyDir = java.nio.file.Files.createTempDirectory("ondewei-purchases-");
+    var purchaseIds = java.util.List.of("OW-22-0001", "OW-22-0004");
+    try (var store = new campus.io.Store(historyDir)) {
+      var ledger = new campus.service.LedgerService(
+          java.time.Clock.fixed(lunch.atStartOfDay(campus.service.LedgerService.KL).toInstant(),
+              campus.service.LedgerService.KL), store);
+      ledger.savePlan(plan);
+      ledger.confirm(ledger.reviewCart(purchaseIds), "13.40", lunch.toString(), campus.model.Category.FOOD,
+          "Ondewei order from Ayam Geprek KK12", false);
+    }
+    java.util.Set<String> bought;
+    try (var store = new campus.io.Store(historyDir)) {
+      var history = store.previousMonths(YearMonth.from(lunch).plusMonths(1));
+      bought = MealFinder.previouslyBought(catalogue, history);
+      check(bought.equals(java.util.Set.copyOf(purchaseIds)),
+          "saved multi-dish order can be recovered from an earlier month");
+    }
+
     SwingUtilities.invokeAndWait(() -> {
       MealPlan cart = new MealPlan();
       OndeweiPane browse = OndeweiPane.browse(catalogue, cart);
@@ -26,14 +44,41 @@ public final class OndeweiCartChecks {
       JButton addMenu = find(browse, JButton.class, "ondewei.add");
       check(!addMenu.isEnabled(), "menu add starts disabled");
       check(find(browse, JButton.class, "ondewei.viewCart").isEnabled(), "menu can view the empty cart");
+      JComboBox<?> areas = find(browse, JComboBox.class, "ondewei.area");
+      JComboBox<?> outlets = find(browse, JComboBox.class, "ondewei.outlet");
+      check("All areas".equals(areas.getSelectedItem()) && menu.getRowCount() == catalogue.itemCount(),
+          "All areas is the default and shows the whole menu");
+      var locations = new java.util.TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+      for (int i = 0; i < catalogue.outletCount(); i++) {
+        String location = catalogue.outlets()[i].location();
+        if (!location.isBlank()) locations.add(location);
+      }
+      for (int i = 1; i < areas.getItemCount(); i++)
+        check(locations.remove(areas.getItemAt(i)), "area is distinct and comes from the catalogue");
+      check(locations.isEmpty(), "all catalogue locations are available");
+      areas.setSelectedItem("KK12 (Cafe)");
+      check(menu.getRowCount() > 0 && menu.getRowCount() < catalogue.itemCount(), "area narrows the menu");
+      for (int row = 0; row < menu.getRowCount(); row++)
+        check("KK12 (Cafe)".equals(menu.getValueAt(row, 2)), "dish is in the selected area");
+      for (int i = 1; i < outlets.getItemCount(); i++) {
+        if (outlets.getItemAt(i).toString().startsWith("Ayam Geprek KK12")) {
+          outlets.setSelectedIndex(i);
+          break;
+        }
+      }
+      check(outlets.getSelectedIndex() > 0, "selected an outlet in the area");
       menu.setRowSelectionInterval(0, 0);
       find(browse, JTextField.class, null).setText("nasi ayam geprek");
       check(!addMenu.isEnabled(), "search clears the previous menu selection");
       select(menu, "Nasi Ayam Geprek", "Ayam Geprek KK12");
       check(addMenu.isEnabled(), "menu selection enables add");
       addMenu.doClick(0);
+      areas.setSelectedItem("KK7 (Cafe)");
+      check(menu.getRowCount() == 0 && !addMenu.isEnabled(), "incompatible area and outlet show no dishes");
+      areas.setSelectedIndex(0);
+      select(menu, "Nasi Ayam Geprek", "Ayam Geprek KK12");
 
-      OndeweiPane recommendations = OndeweiPane.recommendations(catalogue, plan, budget, cart);
+      OndeweiPane recommendations = OndeweiPane.recommendations(catalogue, plan, budget, cart, bought);
       JTable picks = find(recommendations, JTable.class, "ondewei.results");
       JButton addPick = find(recommendations, JButton.class, "ondewei.add");
       check(!addPick.isEnabled(), "recommendation add starts disabled");
@@ -41,7 +86,12 @@ public final class OndeweiCartChecks {
           "recommendations can view the cart");
       picks.setRowSelectionInterval(0, 0);
       find(recommendations, JCheckBox.class, "ondewei.limit").doClick(0);
-      check(!addPick.isEnabled(), "changing the recommendation filter clears selection");
+      check(addPick.isEnabled(), "changing a filter leaves the current result until applied");
+      JButton filter = find(recommendations, JButton.class, "ondewei.filter");
+      find(recommendations, JCheckBox.class, "ondewei.previouslyBought").doClick(0);
+      filter.doClick(0);
+      check(picks.getRowCount() == 2 && !addPick.isEnabled(),
+          "applying previously bought shows only the two receipt items and clears selection");
       select(picks, "Nasi Ayam Penyet", "Ayam Geprek KK12");
       check(addPick.isEnabled(), "recommendation selection enables add");
       addPick.doClick(0);

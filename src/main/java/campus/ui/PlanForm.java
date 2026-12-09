@@ -23,12 +23,10 @@ final class PlanForm {
   private final YearMonth month;
   private final Input allowance = new Input(""),
       rent = new Input(""),
-      commute = new Input("0.00"),
-      minutes = new Input("");
+      commute = new Input("0.00");
   private final Field allowanceF = new Field("Allowance (RM)", allowance),
       rentF = new Field("Full rent (RM)", rent),
-      commuteF = new Field("Monthly commute cost (RM)", commute),
-      minutesF = new Field("One-way travel minutes", minutes);
+      commuteF = new Field("Monthly commute cost (RM)", commute);
   private final JComboBox<Plan.Mode> mode = combo(new JComboBox<>(Plan.Mode.values()));
   private final String[] foodNames, tagNames;
   private final Chip[] foods, tags;
@@ -40,11 +38,15 @@ final class PlanForm {
   private Runnable changed = () -> {};
 
   PlanForm(Desk desk) {
+    this(desk, desk.demo);
+  }
+
+  PlanForm(Desk desk, boolean demoDefaults) {
     this.desk = desk;
     today = desk.service.today();
     month = YearMonth.from(today);
-    foodNames = distinct(true);
-    tagNames = distinct(false);
+    foodNames = distinct(desk.service.data(), true);
+    tagNames = distinct(desk.service.data(), false);
     foods = choices("Any", foodNames);
     tags = choices("Any", tagNames);
     for (int i = 0; i < foods.length; i++) foods[i].setName("plan.food." + (i == 0 ? "ANY" : foodNames[i - 1]));
@@ -52,7 +54,6 @@ final class PlanForm {
     allowance.setName("plan.allowance");
     rent.setName("plan.rent");
     commute.setName("plan.commute");
-    minutes.setName("plan.minutes");
     mode.setName("plan.mode");
     mode.setRenderer(new ComboRenderer(v -> pretty(v.toString())));
     mode.getAccessibleContext().setAccessibleName("Commute mode");
@@ -74,7 +75,7 @@ final class PlanForm {
             edited();
           }
         };
-    for (JTextField t : new JTextField[] {allowance, rent, commute, minutes}) {
+    for (JTextField t : new JTextField[] {allowance, rent, commute}) {
       t.setColumns(8);
       t.getDocument().addDocumentListener(listener);
     }
@@ -99,7 +100,36 @@ final class PlanForm {
             });
     labelForMode();
     updateDateText();
-    if (desk.demo) fillDemo();
+    wireChoices(foods);
+    wireChoices(tags);
+    if (demoDefaults) fillDemo();
+  }
+
+  void fillSaved(MonthData data) {
+    if (data == null) return;
+    Plan saved = data.plan;
+    mode.setSelectedItem(saved.mode);
+    allowance.setText(Money.digits(saved.allowance));
+    rent.setText(Money.digits(saved.rent));
+    setCommute(Money.digits(saved.commute), false);
+    fillChoices(foods, foodNames, saved.categories);
+    fillChoices(tags, tagNames, saved.tags);
+    for (int i = 1; i <= month.lengthOfMonth(); i++)
+      days[i].setSelected(saved.hasSlot(month.atDay(i)));
+    for (int i = 0; i < data.revisionCount(); i++) {
+      data.row(i).plannedLunchDate().ifPresent(date -> {
+        DayBtn day = days[date.getDayOfMonth()];
+        day.setEnabled(false);
+        day.setToolTipText(longDate(date) + " (linked to a receipt)");
+      });
+    }
+    edited();
+  }
+
+  private static void fillChoices(Chip[] choices, String[] names, String csv) {
+    var selected = java.util.List.of(csv.split(","));
+    choices[0].setSelected(selected.contains("ANY"));
+    for (int i = 0; i < names.length; i++) choices[i + 1].setSelected(selected.contains(names[i]));
   }
 
   /** Aina's December from the specification, for walkthroughs. */
@@ -109,7 +139,6 @@ final class PlanForm {
     rent.setText("300.00");
     commute.setText("28.00");
     commuteIsDefault = false;
-    minutes.setText("35");
     tags[0].setSelected(false);
     for (int i = 1; i < tags.length; i++) tags[i].setSelected(tagNames[i - 1].equals("VEGETARIAN"));
     for (int i = 1; i <= month.lengthOfMonth(); i++)
@@ -142,10 +171,7 @@ final class PlanForm {
     c.gap(14);
     c.put(new Field("Commute mode", mode));
     c.gap(14);
-    Grid travel = grid(2, 12);
-    travel.add(commuteF);
-    travel.add(minutesF);
-    c.put(travel);
+    c.put(commuteF);
     c.gap(10);
     c.put(
         note(
@@ -160,11 +186,11 @@ final class PlanForm {
     c.gap(12);
     c.put(caption("Food categories"));
     c.gap(6);
-    c.put(chips(foods));
+    c.put(wrap(foods));
     c.gap(10);
     c.put(caption("Required dietary tags"));
     c.gap(6);
-    c.put(chips(tags));
+    c.put(wrap(tags));
     return c;
   }
 
@@ -172,7 +198,7 @@ final class PlanForm {
     Col c = new Col();
     c.put(title("Lunch dates in " + month(month)));
     c.gap(4);
-    c.put(note("Each date is one planned campus lunch. Past dates are unavailable."));
+    c.put(note("Each date is one planned campus lunch. Past dates and dates linked to receipts are locked."));
     c.gap(14);
     Grid g = grid(7, 4);
     for (String d : new String[] {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}) {
@@ -244,19 +270,17 @@ final class PlanForm {
 
   // ---------------------------------------------------------------- preference boxes
 
-  private static String[] distinct(boolean categories) {
-    MealItem[] items = MealItem.fixtures();
-    String[] out = new String[items.length * 3];
-    int n = 0;
-    for (MealItem m : items) {
-      String[] values = categories ? new String[] {m.category()} : m.tags().split(",");
-      for (String v : values) {
-        boolean seen = false;
-        for (int i = 0; i < n; i++) seen |= out[i].equals(v);
-        if (!seen && !v.isBlank() && !v.equals("?")) out[n++] = v;
-      }
+  private static String[] distinct(MonthData data, boolean categories) {
+    MealItem[] fixtures = MealItem.fixtures();
+    var choices = new java.util.LinkedHashSet<String>();
+    int count = data == null ? fixtures.length : data.itemCount();
+    for (int i = 0; i < count; i++) {
+      MealItem item = data == null ? fixtures[i] : data.item(i);
+      String[] values = (categories ? item.category() : item.tags()).split(",");
+      for (String value : values)
+        if (!value.isBlank() && !value.equals("?") && !value.equals("ANY")) choices.add(value);
     }
-    return java.util.Arrays.copyOf(out, n);
+    return choices.toArray(String[]::new);
   }
 
   private static Chip[] choices(String any, String[] names) {
@@ -267,7 +291,7 @@ final class PlanForm {
     return boxes;
   }
 
-  private JPanel chips(Chip[] boxes) {
+  private void wireChoices(Chip[] boxes) {
     for (Chip b : boxes)
       b.addActionListener(
           e -> {
@@ -279,7 +303,6 @@ final class PlanForm {
             if (!any) boxes[0].setSelected(true);
             edited();
           });
-    return wrap(boxes);
   }
 
   private static String selected(AbstractButton[] boxes, String[] names) {
@@ -325,7 +348,6 @@ final class PlanForm {
     allowanceF.clear();
     rentF.clear();
     commuteF.clear();
-    minutesF.clear();
     banner.hideMessage();
     datesBanner.hideMessage();
     updateDateText();
@@ -347,7 +369,8 @@ final class PlanForm {
   }
 
   private void clearDates() {
-    for (int i = 1; i <= month.lengthOfMonth(); i++) days[i].setSelected(false);
+    for (int i = 1; i <= month.lengthOfMonth(); i++)
+      if (days[i].isEnabled()) days[i].setSelected(false);
     edited();
   }
 
@@ -377,21 +400,7 @@ final class PlanForm {
     }
   }
 
-  private int travelMinutes(boolean show) throws ValidationException {
-    String raw = minutes.getText().strip();
-    try {
-      if (raw.isEmpty())
-        throw new ValidationException("Minutes", "Required. Enter whole minutes from 0 to 1,440.");
-      if (!raw.matches("[0-9]{1,6}") || Integer.parseInt(raw) > 1440)
-        throw new ValidationException("Minutes", "Enter whole minutes from 0 to 1,440.");
-      return Integer.parseInt(raw);
-    } catch (ValidationException ex) {
-      if (show) minutesF.fail(ex.getMessage());
-      throw ex;
-    }
-  }
-
-  /** Checks only the four commitment fields (onboarding step 2). Marks every bad field. */
+  /** Checks the commitment fields (onboarding step 2). Marks every bad field. */
   boolean checkCommitments(boolean show) {
     Field first = null;
     Object[][] checks = {{allowance, allowanceF, "Allowance"}, {rent, rentF, "Rent"}, {commute, commuteF, "Commute cost"}};
@@ -401,11 +410,6 @@ final class PlanForm {
       } catch (ValidationException ex) {
         if (first == null) first = (Field) c[1];
       }
-    }
-    try {
-      travelMinutes(show);
-    } catch (ValidationException ex) {
-      if (first == null) first = minutesF;
     }
     if (first != null && show) {
       banner.show("Some fields need attention. Fix the marked fields, then continue.");
@@ -428,7 +432,7 @@ final class PlanForm {
           Money.parse(rent.getText(), "Rent"),
           (Plan.Mode) mode.getSelectedItem(),
           Money.parse(commute.getText(), "Commute cost"),
-          Integer.parseInt(minutes.getText().strip()),
+          desk.service.data() == null ? 0 : desk.service.data().plan.minutes,
           selected(foods, foodNames),
           selected(tags, tagNames),
           slots,
@@ -446,7 +450,6 @@ final class PlanForm {
           case "Allowance" -> allowanceF;
           case "Rent" -> rentF;
           case "Commute cost" -> commuteF;
-          case "Minutes" -> minutesF;
           default -> null;
         };
     if (f != null) {

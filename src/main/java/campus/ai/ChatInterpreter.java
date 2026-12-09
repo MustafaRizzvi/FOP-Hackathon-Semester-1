@@ -130,7 +130,19 @@ public final class ChatInterpreter {
 
   public String mode() {
     if (rehearsal) return "Scripted demo";
-    return configured() ? "AI expense drafts" : "Manual entry · AI unconfigured";
+    return missingSettings() == null ? "ILMUCode" : "Manual entry available";
+  }
+
+  public boolean rehearsal() {
+    return rehearsal;
+  }
+
+  String missingSettings() {
+    var missing = new java.util.ArrayList<String>();
+    if (endpoint == null || endpoint.isBlank()) missing.add("ILMUCODE_API_URL");
+    if (model == null || model.isBlank()) missing.add("ILMUCODE_MODEL");
+    if (key == null || key.isBlank()) missing.add("ILMUCODE_API_KEY");
+    return missing.isEmpty() ? null : String.join(", ", missing);
   }
 
   public boolean configured() {
@@ -234,9 +246,40 @@ public final class ChatInterpreter {
                         + pending.second()
                         + ".")
                 + ",";
+    return decode(complete(rules, history, message), today, pending, message);
+  }
+
+  public static final class RequestFailure extends IOException {
+    RequestFailure(String message) {
+      super(message);
+    }
+  }
+
+  Json completeStructured(String rules, String history, String message)
+      throws IOException, InterruptedException {
+    return complete(rules, history, message, true);
+  }
+
+  private Json complete(String rules, String history, String message)
+      throws IOException, InterruptedException {
+    return complete(rules, history, message, false);
+  }
+
+  private Json complete(String rules, String history, String message, boolean structured)
+      throws IOException, InterruptedException {
+    URI uri;
+    try {
+      uri = URI.create(endpoint);
+    } catch (IllegalArgumentException ex) {
+      throw new RequestFailure("Check the configured ILMU API URL.");
+    }
+    boolean ilmu = "https".equalsIgnoreCase(uri.getScheme())
+        && "api.ilmu.ai".equalsIgnoreCase(uri.getHost())
+        && "/v1/chat/completions".equals(uri.getPath());
     String body =
         "{\"model\":"
             + Json.quote(model)
+            + (structured && ilmu ? ",\"stream\":false,\"response_format\":{\"type\":\"json_object\"}" : "")
             + ",\"messages\":["
             + msg("system", rules)
             + ","
@@ -246,72 +289,69 @@ public final class ChatInterpreter {
 
     HttpRequest.Builder request;
     try {
+      String host = uri.getHost();
+      boolean local = "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
+          || "[::1]".equals(host);
+      if (key != null && !key.isBlank() && !"https".equalsIgnoreCase(uri.getScheme()) && !local)
+        throw new IllegalArgumentException();
       request =
-          HttpRequest.newBuilder(URI.create(endpoint))
+          HttpRequest.newBuilder(uri)
               .timeout(requestTimeout)
               .header("Content-Type", "application/json")
               .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
     } catch (IllegalArgumentException ex) {
-      throw reviewFailure(
-          "The AI endpoint is not a valid HTTP URL. Check the endpoint and enter the receipt"
-              + " manually.",
-          message,
-          pending);
+      throw new RequestFailure("Check the configured ILMU API URL. Hosted endpoints require HTTPS.");
     }
-    if (key != null && !key.isBlank()) request.header("Authorization", "Bearer " + key);
+    if (key != null && !key.isBlank()) {
+      try {
+        request.header("Authorization", "Bearer " + key);
+      } catch (IllegalArgumentException ex) {
+        throw new RequestFailure("Check the API key in your local config.");
+      }
+    }
     if (client == null)
       client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
 
-    HttpResponse<InputStream> res =
-        client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+    HttpResponse<InputStream> res;
+    try {
+      res = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+    } catch (HttpTimeoutException ex) {
+      throw new RequestFailure("The AI endpoint timed out. Try again.");
+    } catch (IOException ex) {
+      throw new RequestFailure("The app could not reach the AI endpoint. Check your connection.");
+    }
     try (InputStream in = res.body()) {
       if (res.statusCode() / 100 != 2)
-        throw reviewFailure(
-            "AI endpoint returned HTTP "
-                + res.statusCode()
-                + ". Retry the message or enter the receipt manually.",
-            message,
-            pending);
+        throw new RequestFailure(httpFailure(res.statusCode()));
 
       byte[] bytes = in.readNBytes(MAX_RESPONSE + 1);
-      if (bytes.length > MAX_RESPONSE)
-        throw reviewFailure(
-            "AI response was too large.", message, pending);
-      String envelopeText = new String(bytes, StandardCharsets.UTF_8);
-      Json envelope;
+      if (bytes.length > MAX_RESPONSE) throw new RequestFailure("The AI reply was too large. Try a shorter request.");
       try {
-        envelope = Json.read(envelopeText);
-      } catch (IllegalArgumentException ex) {
-        throw reviewFailure(
-            "The AI service returned malformed JSON. Review the expense manually.",
-            message,
-            pending);
-      }
-
-      String content;
-      try {
+        Json envelope = Json.read(new String(bytes, StandardCharsets.UTF_8));
         Json choices = envelope.get("choices");
-        if (choices.kind != '[' || choices.size() < 1)
-          throw new IllegalArgumentException("No choice.");
-        content = choices.at(0).get("message").get("content").string();
+        if (choices.kind != '[') throw new IllegalArgumentException();
+        String content = choices.at(0).get("message").get("content").string().strip();
+        if (content.startsWith("```json") && content.endsWith("```"))
+          content = content.substring(7, content.length() - 3).strip();
+        return Json.read(content);
       } catch (IllegalArgumentException ex) {
-        throw reviewFailure(
-            "The AI service response is missing its choices/message/content fields.",
-            message,
-            pending);
+        throw new RequestFailure("The AI endpoint replied, but the response was unreadable.");
       }
-
-      Json result;
-      try {
-        result = Json.read(content);
-      } catch (IllegalArgumentException ex) {
-        throw reviewFailure(
-            "The AI response content is malformed JSON. Review the expense manually.",
-            message,
-            pending);
-      }
-      return decode(result, today, pending, message);
     }
+  }
+
+  private static String httpFailure(int status) {
+    String detail = switch (status) {
+      case 400, 422 -> "Check the configured model and chat-completions endpoint.";
+      case 401 -> "Check that your ILMU Console API key is active and copied correctly.";
+      case 402 -> "Check your available ILMU credits.";
+      case 403 -> "Check whether the API key has access to the selected model.";
+      case 404 -> "Check that the endpoint and model ID are available in ILMU Console.";
+      case 429 -> "Check your ILMU rate limits and available credits, or retry shortly.";
+      default -> status >= 500 ? "The provider reported a service error. Try again shortly."
+          : "Check your AI connection settings.";
+    };
+    return "AI endpoint returned HTTP " + status + ". " + detail;
   }
 
   private static Reply decode(Json result, LocalDate today, Split pending, String source)
@@ -500,7 +540,7 @@ public final class ChatInterpreter {
     return new Reply(new Draft[] {firstDraft, secondDraft}, null);
   }
 
-  private static String msg(String role, String content) {
+  static String msg(String role, String content) {
     return "{\"role\":" + Json.quote(role) + ",\"content\":" + Json.quote(content) + "}";
   }
 

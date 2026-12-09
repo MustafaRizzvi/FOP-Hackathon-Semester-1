@@ -2,11 +2,12 @@ package campus.ui;
 
 import static campus.ui.Style.*;
 
+import campus.io.StorageException;
 import campus.model.*;
 import campus.service.*;
 import java.awt.*;
 import java.io.IOException;
-import java.time.*;
+import java.time.LocalDate;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 
@@ -26,18 +27,19 @@ final class FinderPane extends JPanel {
     Page page = new Page();
     page.setBorder(new EmptyBorder(0, 32, 24, 32));
 
-    // Actions come first so they are reachable at any window size.
+    JLabel todayLabel = label("Today  " + longDate(LocalDate.now(LedgerService.KL)), 14, MUTED);
+    todayLabel.setName("finder.today");
+    page.put(todayLabel);
+    page.gap(8);
     Btn log = primary("Log expense", () -> desk.showPage(Desk.CHAT));
     log.setName("finder.log");
     Btn details = secondary("Budget details", desk::budgetDetails);
     details.setName("finder.details");
-    Btn browse = secondary("Browse Ondewei menu", () -> showOndewei(false));
+    Btn browse = secondary("Browse Ondewei menu", this::showOndewei);
     browse.setName("finder.ondewei.menu");
-    Btn picks = secondary("Recommended for you", () -> showOndewei(true));
-    picks.setName("finder.ondewei.picks");
     page.put(buttons(log, details));
     page.gap(8);
-    page.put(buttons(browse, picks));
+    page.put(buttons(browse));
     page.gap(14);
 
     // Messages that change what the numbers mean.
@@ -102,9 +104,8 @@ final class FinderPane extends JPanel {
       page.gap(10);
     }
 
-    MealFinder.Result result = b.next() == null ? null : MealFinder.find(d, b, desk.departure);
     if (b.next() != null) {
-      page.put(hero(b, plan, result));
+      page.put(hero(b));
       page.gap(16);
       Grid metrics = grid(2, 16);
       metrics.add(
@@ -137,118 +138,48 @@ final class FinderPane extends JPanel {
       empty.gap(6);
       empty.put(note(noSlotReason(plan, expired)));
       empty.gap(8);
-      empty.put(note("Your plan is locked, so no dates can be added. Log any remaining purchases in Expense chat."));
+      empty.put(note("Edit lunch dates from Profile or log purchases in Expense chat."));
       page.put(empty);
+      page.gap(14);
+      recommendations(page, d, b);
       add(scroll(page));
       return;
     }
 
-    // Departure, arrival and preferences stay in view.
-    Col trip = card();
-    trip.put(title("Your trip on " + date(b.next())));
-    trip.gap(12);
-    Grid cols = grid(3, 14);
-    JComboBox<String> time = new JComboBox<>(timeChoices());
-    time.setEditable(true);
-    combo(time);
-    time.setRenderer(new ComboRenderer(v -> String.valueOf(v)));
-    time.setSelectedItem(desk.departure.toString());
-    time.setName("finder.depart");
-    Field departF = new Field("Planned departure (24-hour)", time);
-    Runnable apply =
-        () -> {
-          String t = String.valueOf(time.getEditor().getItem()).strip();
-          try {
-            if (!t.matches("[0-9]{1,2}:[0-9]{2}")) throw new DateTimeException("format");
-            desk.departure = LocalTime.parse(t.length() == 4 ? "0" + t : t);
-            desk.showPage(Desk.FINDER);
-          } catch (DateTimeException ex) {
-            departF.fail("Enter a 24-hour time such as 11:25.");
-            time.requestFocusInWindow();
-          }
-        };
-    Btn update = secondary("Update", apply);
-    update.setName("finder.update");
-    time.addActionListener(e -> {
-      if ("comboBoxChanged".equals(e.getActionCommand()) || "comboBoxEdited".equals(e.getActionCommand())) departF.clear();
-    });
-    time.getEditor().getEditorComponent().addKeyListener(
-        new java.awt.event.KeyAdapter() {
-          @Override
-          public void keyPressed(java.awt.event.KeyEvent e) {
-            if (e.getKeyCode() == java.awt.event.KeyEvent.VK_ENTER) {
-              apply.run();
-              e.consume();
-            } else departF.clear();
-          }
-        });
-    Col dep = new Col();
-    dep.put(departF);
-    dep.gap(8);
-    dep.put(update);
-    cols.add(dep);
-    LocalDateTime arrival = result.arrival();
-    Col journey = new Col();
-    journey.put(caption("Journey"));
-    journey.gap(6);
-    journey.put(label(plan.minutes + " min", 20, Font.BOLD, INK));
-    journey.gap(2);
-    journey.put(note("one way, saved in your plan"));
-    cols.add(journey);
-    Col arrive = new Col();
-    arrive.put(caption("Arrival at the outlet"));
-    arrive.gap(6);
-    boolean sameDay = arrival.toLocalDate().equals(b.next());
-    arrive.put(label(arrival.toLocalTime().toString(), 20, Font.BOLD, sameDay ? INK : BAD));
-    arrive.gap(2);
-    arrive.put(note(date(arrival.toLocalDate())));
-    cols.add(arrive);
-    trip.put(cols);
-    trip.gap(12);
-    trip.put(
-        note(
-            "Looking for:  "
-                + names(plan.tags)
-                + " diet  ·  "
-                + (plan.categories.equals("ANY") ? "any food category" : names(plan.categories))
-                + "  ·  at or under "
-                + rm(b.cap())));
-    page.put(trip);
-    page.gap(18);
-
-    // Where can I eat?
-    page.put(label("Where to eat", 18, Font.BOLD, INK));
-    page.gap(8);
-    if (!result.explanation().isEmpty()) {
-      Banner reason = new Banner(false, result.explanation());
-      reason.setName("finder.reason");
-      page.put(reason);
-      page.gap(10);
-    }
-    section(page, "Open at your arrival", result.open(), result, b);
-    section(page, "Check hours before going", result.uncertain(), result, b);
-    section(page, "Price unavailable", result.unpriced(), result, b);
+    recommendations(page, d, b);
     add(scroll(page));
   }
 
-  private void showOndewei(boolean recommended) {
+  private void recommendations(Page page, MonthData current, BudgetService.Budget budget) {
     try {
       if (catalogue == null) catalogue = MealFinder.loadOndewei();
+      java.util.List<MonthData> history;
+      try {
+        history = desk.service.purchaseHistory(current);
+      } catch (StorageException ex) {
+        history = java.util.List.of(current);
+        page.put(note("Only this month's purchases are available."));
+      }
+      var purchases = MealFinder.previouslyBought(catalogue, history);
+      OndeweiPane pane = OndeweiPane.recommendations(
+          catalogue, current.plan, budget, desk.ondeweiCart, purchases);
+      pane.connectCart(desk);
+      page.put(pane);
     } catch (IOException ex) {
-      Dialogs.info(this, "Ondewei menu unavailable", ex.getMessage());
-      return;
-    }
-
-    if (recommended) {
-      OndeweiPane.show(this, "Recommended for you",
-          OndeweiPane.recommendations(catalogue, desk.service.data().plan, desk.service.budget(),
-              desk.ondeweiCart));
-    } else {
-      OndeweiPane.show(this, "Browse Ondewei menu", OndeweiPane.browse(catalogue, desk.ondeweiCart));
+      page.put(new Banner(true, "Ondewei recommendations are unavailable."));
     }
   }
 
-  /** Banner: the next lunch, the trip, and the cap, on the light gradient hero card. */
+  private void showOndewei() {
+    try {
+      if (catalogue == null) catalogue = MealFinder.loadOndewei();
+      OndeweiPane.show(desk, this, "Browse Ondewei menu", OndeweiPane.browse(catalogue, desk.ondeweiCart));
+    } catch (IOException ex) {
+      Dialogs.info(this, "Ondewei menu unavailable", ex.getMessage());
+    }
+  }
+
+  /** Banner: the next scheduled lunch and its cap. */
   private static final class HeroBanner extends HeroCard {
     HeroBanner() {
       super(20, 24);
@@ -256,7 +187,7 @@ final class FinderPane extends JPanel {
     }
   }
 
-  private JComponent hero(BudgetService.Budget b, Plan plan, MealFinder.Result result) {
+  private JComponent hero(BudgetService.Budget b) {
     HeroBanner h = new HeroBanner();
     h.setName("finder.hero");
     Col left = new Col();
@@ -265,15 +196,6 @@ final class FinderPane extends JPanel {
     left.put(label(date(b.next()), 32, Font.BOLD, INK));
     left.gap(2);
     left.put(label(longDate(b.next()), 14, MUTED));
-    left.gap(14);
-    LocalDateTime arrival = result.arrival();
-    boolean sameDay = arrival.toLocalDate().equals(b.next());
-    Pill trip =
-        pill(
-            "Depart " + desk.departure + "  →  Arrive " + arrival.toLocalTime() + (sameDay ? "" : "  (" + date(arrival.toLocalDate()) + ")"),
-            sameDay ? Tone.INFO : Tone.BAD);
-    trip.setName("finder.trip");
-    left.put(trip);
     h.add(left);
     Card cap = new Card(CARD, RULE, 16, 18, true);
     cap.put(caption("Next lunch cap"));
@@ -299,50 +221,4 @@ final class FinderPane extends JPanel {
     return "Every planned date has a lunch logged.";
   }
 
-  private static String[] timeChoices() {
-    String[] raw = new String[24 * 4];
-    for (int i = 0; i < raw.length; i++) raw[i] = LocalTime.of(i / 4, (i % 4) * 15).toString();
-    return raw;
-  }
-
-  private void section(Page page, String title, MealItem[] items, MealFinder.Result r, BudgetService.Budget b) {
-    if (items.length == 0) return;
-    JLabel head = label(title + "  ·  " + items.length, 14, Font.BOLD, MUTED);
-    head.setName("finder.section." + title);
-    page.put(head);
-    page.gap(6);
-    for (MealItem m : items) {
-      Card line = new Card(CARD, RULE, 14, 18);
-      line.setLayout(new BorderLayout(16, 0));
-      Col names = new Col();
-      names.put(label(m.name(), 15, Font.BOLD, INK));
-      String source = m.source().equals("DEMO") ? "Demo menu" : m.source().isBlank() ? "Source unknown" : m.source();
-      names.gap(3);
-      names.put(note(m.outlet() + "  ·  " + pretty(m.category()) + "  ·  " + pretty(m.tags()) + "  ·  " + source));
-      line.add(names);
-      Col price = new Col();
-      JLabel amount = label(m.price() < 0 ? "Price unavailable" : rm(m.price()), 15, Font.BOLD, INK);
-      amount.setHorizontalAlignment(SwingConstants.RIGHT);
-      amount.setAlignmentX(Component.RIGHT_ALIGNMENT);
-      price.add(amount);
-      if (m.price() >= 0) {
-        long gap = b.cap() - m.price();
-        price.add(Box.createVerticalStrut(4));
-        Pill vs = pill(gap == 0 ? "At cap" : rm(gap) + " under cap", Tone.OK);
-        vs.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        price.add(vs);
-      }
-      price.add(Box.createVerticalStrut(4));
-      Pill hours =
-          m.verified()
-              ? pill("Open " + m.intervalAt(r.arrival()), Tone.OK)
-              : pill("Hours unverified", Tone.WARN);
-      hours.setAlignmentX(Component.RIGHT_ALIGNMENT);
-      price.add(hours);
-      line.add(price, BorderLayout.EAST);
-      page.put(line);
-      page.gap(6);
-    }
-    page.gap(10);
-  }
 }

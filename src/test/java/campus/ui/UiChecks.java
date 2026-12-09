@@ -5,6 +5,7 @@ import campus.io.StorageException;
 import campus.io.Store;
 import campus.model.*;
 import campus.service.LedgerService;
+import campus.service.MealFinder;
 import campus.service.Review;
 import com.sun.net.httpserver.HttpServer;
 import java.awt.*;
@@ -273,6 +274,11 @@ public final class UiChecks {
     System.out.println("UI checks at " + width + "x" + height);
     SwingUtilities.invokeAndWait(Theme::install);
     try {
+      if (args.length > 3 && args[3].equals("profile-reset")) {
+        onboarding();
+        if (failed > 0) throw new AssertionError(failed + " profile or reset UI checks failed");
+        return;
+      }
       december();
       onboarding();
       logo();
@@ -301,11 +307,11 @@ public final class UiChecks {
     String plan = screenTexts();
     check(plan.contains("RM 360.00 − RM 300.00 − RM 28.00 = RM 32.00 for food"), "plan shows the calculation before Save");
     check(plan.contains("4 lunches at RM 8.00 each"), "plan shows lunches and per-lunch cap before Save");
-    check(plan.contains("Saving locks"), "plan says that saving locks the plan");
+    check(plan.contains("Saving records the original food target"), "plan explains when it records the original target");
     shot(d, "01-plan");
     noSideways("plan");
     accessibility("plan", d);
-    tabOrder("plan", d, "plan.allowance", "plan.rent", "plan.mode", "plan.commute", "plan.minutes", "plan.day.1", "plan.review");
+    tabOrder("plan", d, "plan.allowance", "plan.rent", "plan.mode", "plan.commute", "plan.day.1", "plan.review");
 
     setText("plan.rent", "-1.00");
     setText("plan.commute", "");
@@ -330,7 +336,7 @@ public final class UiChecks {
     click("plan.review");
     Window review = await("Review monthly plan");
     check(texts(review).contains("Original food target"), "review shows the original food target");
-    check(texts(review).contains("cannot be changed"), "review states the lock before saving");
+    check(texts(review).contains("edit your plan from Profile"), "review points to Profile for later edits");
     shot(review, "03-plan-review-lock");
     later(((AbstractButton) find(review, "plan.save"))::doClick);
     awaitGone("Review monthly plan");
@@ -341,16 +347,14 @@ public final class UiChecks {
     String finder = screenTexts();
     check(finder.contains("RM 8.00"), "finder shows the RM 8.00 cap");
     check(finder.contains("Tue, 1 Dec"), "finder shows the next lunch date");
-    check(finder.contains("12:00"), "finder shows the 12:00 arrival from an 11:25 departure");
-    check(finder.contains("Vegetable rice") && finder.contains("RM 0.10 under cap"), "vegetable rice fits by RM 0.10");
-    check(finder.contains("Bean wrap") && finder.contains("Hours unverified"), "bean wrap is listed with unverified hours");
-    check(finder.contains("Fruit cup") && finder.contains("Price unavailable"), "fruit cup is listed as price unavailable");
-    check(!finder.contains("Chicken rice") && !finder.contains("Tofu noodles"), "omnivore and closed outlets are absent");
-    check(finder.contains("Demo menu"), "rows carry the Demo menu label");
+    check(finder.contains("Today  " + Style.longDate(LocalDate.now(KL))), "Finder shows the current Kuala Lumpur date");
+    check(finder.contains("Recommended for you") && finder.contains("Filter")
+        && !finder.contains("Demo menu"), "Finder embeds live recommendations and filters");
     check(finder.contains("Budget details") && finder.contains("Log expense"), "Budget details and Log expense are in reach");
     check(((JLabel) find("top.status")).getText().equals("RM 32.00 left"), "the top bar shows RM 32.00 left");
-    check(find("finder.hero") != null && find("finder.trip") != null, "the finder has a hero banner with a trip pill");
-    check(((JLabel) find("finder.trip")).getText().contains("11:25") && ((JLabel) find("finder.trip")).getText().contains("12:00"), "the trip pill reads departure to arrival");
+    check(find("finder.hero") != null, "the Finder still shows the next planned lunch and cap");
+    check(find("finder.lunchTime") == null && find("finder.update") == null
+        && find("finder.trip") == null, "Finder has no lunch time controls");
     shot(d, "04-finder");
     noSideways("finder");
     accessibility("finder", d);
@@ -522,7 +526,7 @@ public final class UiChecks {
     }
   }
 
-  /** Stands in for what Main will supply: clears the month files and returns a fresh ledger. */
+  /** Injects a reset failure before calling the same backend used by Main. */
   static ResetHandler resetFor(Env e, int[] calls, int[] failures) {
     return () -> {
       calls[0]++;
@@ -530,15 +534,7 @@ public final class UiChecks {
         failures[0]--;
         throw new StorageException("The data folder is locked.", null);
       }
-      try {
-        e.store.close();
-        for (Path f : Files.list(e.dir).toList()) if (f.toString().endsWith(".txt")) Files.delete(f);
-        e.store = new Store(e.dir);
-        e.service = new LedgerService(clock(LocalDate.of(2026, 12, 1)), e.store);
-        return e.service;
-      } catch (java.io.IOException ex) {
-        throw new StorageException(ex.getMessage(), ex);
-      }
+      return e.service.reset();
     };
   }
 
@@ -591,7 +587,7 @@ public final class UiChecks {
     setText("plan.allowance", "360.00");
     setText("plan.rent", "300.00");
     setText("plan.commute", "28.00");
-    setText("plan.minutes", "35");
+    check(find("plan.minutes") == null, "onboarding does not ask for commute minutes");
     click("onb.next");
     settle();
     check(stepText().equals("Step 3 of 3"), "valid commitments advance to Step 3");
@@ -620,7 +616,7 @@ public final class UiChecks {
     // finish: explicit lock, then the dashboard
     click("onb.next");
     Window lock = await("Review monthly plan");
-    check(texts(lock).contains("cannot be changed"), "Start Planning shows the lock confirmation");
+    check(texts(lock).contains("original food target"), "Start Planning reviews the original food target");
     later(((AbstractButton) find(lock, "plan.save"))::doClick);
     awaitGone("Review monthly plan");
     check(e.service.data() != null && !d.settingUp(), "Start Planning saves the plan and opens the dashboard");
@@ -635,16 +631,65 @@ public final class UiChecks {
     settle();
     int items = 0;
     for (Component c : d.userMenu().getComponents()) if (c instanceof JMenuItem) items++;
-    check(items == 2 && find("top.profile") != null && find("top.reset") != null, "the chip menu has exactly Profile and Reset Demo Profile");
+    check(items == 2 && find("top.profile") != null && find("top.reset") != null, "the chip menu has exactly Profile and Reset and Restart");
     check(find("top.signout") == null && find("top.signin") == null, "there is no sign-out or sign-in");
-    check(((AbstractButton) find("top.reset")).getText().equals("Reset Demo Profile"), "the reset action is labelled Reset Demo Profile");
+    check(((AbstractButton) find("top.reset")).getText().equals("Reset and Restart"), "the reset action is labelled Reset and Restart");
     shot(d.userMenu(), "36b-profile-menu");
     click("top.profile");
-    Window prof = await("Profile");
-    check(texts(prof).contains("Aina") && texts(prof).contains("20") && texts(prof).contains("Universiti Malaya"), "Profile shows name, age and campus");
-    shot(prof, "36c-profile-dialog");
-    clickText(prof, "Close");
-    awaitGone("Profile");
+    settle();
+    check(screenTexts().contains("Profile") && find("profile.cancel").isShowing(),
+        "Profile opens as an in-app page");
+    check(((JTextField) find("onb.name")).getText().equals("Aina")
+        && ((JTextField) find("onb.age")).getText().equals("20")
+        && ((JTextField) find("onb.campus")).getText().equals("Universiti Malaya"),
+        "Profile prefills saved student details");
+    setText("onb.name", "Discard me");
+    click("onb.next");
+    settle();
+    check(((JTextField) find("plan.allowance")).getText().equals("360.00"),
+        "Profile prefills the current allowance");
+    check(find("plan.minutes") == null, "Profile does not ask for commute minutes");
+    setText("plan.allowance", "400.00");
+    click("profile.cancel");
+    settle();
+    check(d.profile().name().equals("Aina") && e.service.data().plan.allowance == 36000,
+        "Profile Cancel discards both name and allowance edits");
+
+    e.service.confirm(e.service.review(null), "5.00", "2026-12-01", Category.FOOD, "Lunch", true);
+    var catalogue = MealFinder.loadOndewei();
+    for (int i = 0; i < catalogue.itemCount(); i++) {
+      var item = catalogue.items()[i];
+      if (item.priceSen() >= 0) {
+        d.ondeweiCart.add(item, 1);
+        break;
+      }
+    }
+    var cart = d.ondeweiCart;
+    long cartTotal = cart.totalSen();
+    click("top.user");
+    settle();
+    click("top.profile");
+    settle();
+    setText("onb.name", "Aina Updated");
+    click("onb.next");
+    settle();
+    setText("plan.allowance", "400.00");
+    click("onb.next");
+    settle();
+    check(!find("plan.day.1").isEnabled() && ((AbstractButton) find("plan.day.1")).isSelected(),
+        "The planned date linked to a receipt stays selected");
+    click("plan.tag.VEGETARIAN");
+    click("onb.next");
+    settle();
+    check(d.profile().name().equals("Aina Updated") && e.service.data().plan.allowance == 40000,
+        "Saving Profile updates the displayed name and allowance");
+    check(((JLabel) find("top.status")).getText().equals("RM 67.00 left"),
+        "Saving Profile updates the header budget immediately");
+    check(d.ondeweiCart == cart && cart.totalSen() == cartTotal && e.service.data().revisionCount() == 1,
+        "Saving Profile preserves the cart and linked receipt");
+    check(texts(find("finder.recommendations")).contains("RM 22.33")
+        && texts(find("finder.recommendations")).contains("Vegetarian"),
+        "Recommendations use the revised allowance and dietary tags");
 
     // reset: cancel, storage failure, retry, success
     int[] calls = {0}, fails = {0};
@@ -653,23 +698,26 @@ public final class UiChecks {
     click("top.user");
     settle();
     click("top.reset");
-    Window ask = await("Reset demo profile?");
-    check(texts(ask).contains("This will clear your current profile, monthly plan, and local ledger entries, and return to the initial setup screen."), "the confirmation explains what will be cleared");
+    Window ask = await("Reset and restart?");
+    check(texts(ask).contains("saved profile and preferences") && texts(ask).contains("monthly plan")
+        && texts(ask).contains("receipts") && texts(ask).contains("cart"),
+        "the confirmation explains what will be cleared");
     check(texts(ask).contains("Cancel") && texts(ask).contains("Reset & Restart"), "the confirmation offers Cancel and Reset & Restart");
     check(((JDialog) ask).getRootPane().getDefaultButton().getText().equals("Cancel"), "Enter chooses Cancel, not the destructive button");
     shot(ask, "38-reset-confirm");
     clickText(ask, "Cancel");
-    awaitGone("Reset demo profile?");
-    check(calls[0] == 0 && !d.settingUp() && e.service.data() != null && snapshots(dir) > 0, "Cancel clears nothing and stays on the dashboard");
+    awaitGone("Reset and restart?");
+    check(calls[0] == 0 && !d.settingUp() && e.service.data().revisionCount() == 1
+        && d.ondeweiCart == cart && snapshots(dir) > 0, "Reset Cancel preserves the receipts and cart");
 
     fails[0] = 1;
     click("top.user");
     settle();
     click("top.reset");
-    ask = await("Reset demo profile?");
+    ask = await("Reset and restart?");
     clickText(ask, "Reset & Restart");
     Window bad = await("Could not reset");
-    check(texts(bad).contains("The data folder is locked.") && texts(bad).contains("Nothing was changed"), "a failed reset says why and that nothing changed");
+    check(texts(bad).contains("The data folder is locked."), "a failed reset shows the storage error");
     shot(bad, "39-reset-failed");
     clickText(bad, "Cancel");
     awaitGone("Could not reset");
@@ -679,7 +727,7 @@ public final class UiChecks {
     click("top.user");
     settle();
     click("top.reset");
-    ask = await("Reset demo profile?");
+    ask = await("Reset and restart?");
     clickText(ask, "Reset & Restart");
     bad = await("Could not reset");
     clickText(bad, "Retry");
@@ -690,7 +738,12 @@ public final class UiChecks {
     check(((JTextField) find("onb.name")).getText().isEmpty() && ((JTextField) find("onb.campus")).getText().isEmpty(), "the setup form is empty after a reset");
     check(snapshots(dir) == 0 && d.service == e.service && d.service.data() == null, "the plan and ledger are gone and the new ledger is in use");
     check(d.profile() == null && find("top.user") == null && find("top.status") == null, "the profile chip and budget pill are gone");
+    check(d.ondeweiCart != cart && d.ondeweiCart.totalSen() == 0, "Reset replaces the current cart");
     shot(d, "40-after-reset");
+    close(e);
+    e = open(LocalDate.of(2026, 12, 1), rehearsal(), true, dir);
+    check(e.desk.settingUp() && e.service.data() == null && e.desk.profile() == null,
+        "Relaunch after reset opens onboarding even in demo mode");
     close(e);
 
     System.out.println("Demo profile button");
@@ -707,13 +760,13 @@ public final class UiChecks {
     e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, dir);
     saveDirect(e, 36000, 30000, 2800, LocalDate.of(2026, 12, 1));
     final Desk d4 = e.desk;
-    edt(() -> d4.setProfile(new Desk.Profile("Aina", "", "")));
+    edt(() -> d4.setProfile(new Profile("Aina", "", "")));
     page(e, Desk.FINDER);
     settle();
     click("top.user");
     settle();
     click("top.reset");
-    ask = await("Reset demo profile?");
+    ask = await("Reset and restart?");
     clickText(ask, "Reset & Restart");
     Window none = await("Reset is not connected");
     check(texts(none).contains("nothing was cleared"), "without a handler the app says nothing was cleared");
@@ -847,7 +900,7 @@ public final class UiChecks {
     noSideways("finder (empty)");
     page(e, Desk.PLAN);
     settle();
-    check(screenTexts().contains("Plan locked"), "saved plan shows that it is locked");
+    check(screenTexts().contains("Edit commitments, meal preferences and lunch dates in Profile."), "saved plan points to Profile");
     shot(e.desk, "18-plan-locked");
     page(e, Desk.LEDGER);
     settle();

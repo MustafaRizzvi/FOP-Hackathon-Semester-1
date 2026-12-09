@@ -2,6 +2,9 @@ package campus.ui;
 
 import static campus.ui.Style.*;
 
+import campus.model.Plan;
+import campus.model.Profile;
+import campus.model.ValidationException;
 import java.awt.*;
 import javax.swing.*;
 import javax.swing.border.*;
@@ -20,13 +23,16 @@ final class OnboardingPane extends JPanel {
   private static final String[] STEP_NAMES = {"Student profile", "Commitments", "Meals and dates"};
   private final Desk desk;
   private final PlanForm form;
+  private final boolean editing;
+  private final Btn cancel;
+  private boolean saving;
   private final Step[] steps = Step.values();
   private final Page page = new Page();
   private final JLabel stepLabel = label("", 13, Font.BOLD, MUTED);
   private final Btn next = primary("Continue →", this::next);
   private final Btn back = secondary("Back", this::back);
   private int at;
-  private Desk.Profile who;
+  private Profile who;
 
   // profile step
   private final Input name = new Input(""), age = new Input(""), campus = new Input("");
@@ -39,8 +45,22 @@ final class OnboardingPane extends JPanel {
   private final Banner planBanner;
 
   OnboardingPane(Desk desk) {
+    this(desk, false);
+  }
+
+  OnboardingPane(Desk desk, boolean editing) {
     this.desk = desk;
-    this.form = new PlanForm(desk);
+    this.editing = editing;
+    this.form = new PlanForm(desk, false);
+    cancel = secondary("Cancel", desk::closeProfile);
+    cancel.setName("profile.cancel");
+    if (editing) {
+      Profile saved = desk.profile();
+      name.setText(saved.name());
+      age.setText(saved.age());
+      campus.setText(saved.campus());
+      form.fillSaved(desk.service.data());
+    }
     this.planBanner = form.banner();
     setOpaque(false);
     setLayout(new BorderLayout());
@@ -52,6 +72,10 @@ final class OnboardingPane extends JPanel {
     bar.setBorder(new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 32, 14, 32)));
     JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     left.setOpaque(false);
+    if (editing) {
+      left.add(cancel);
+      left.add(Box.createHorizontalStrut(8));
+    }
     left.add(back);
     JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
     right.setOpaque(false);
@@ -84,17 +108,23 @@ final class OnboardingPane extends JPanel {
     two.add(stepCard());
     page.add(two);
     back.setVisible(at > 0);
-    next.setText(step() == Step.MEALS ? "Start Planning →" : "Continue →");
+    next.setText(step() == Step.MEALS ? (editing ? "Save changes" : "Start Planning →") : "Continue →");
     refreshPreview();
     invalidateTree(this);
     revalidate();
     repaint();
-    SwingUtilities.invokeLater(() -> desk.getRootPane().setDefaultButton(next));
+    desk.getRootPane().setDefaultButton(next);
   }
 
   private JComponent hero() {
     Col c = new Col();
     c.setBorder(new EmptyBorder(8, 0, 0, 0));
+    if (editing) {
+      c.put(label("Profile", 34, Font.BOLD, INK));
+      c.gap(12);
+      c.put(note("Edit your student details, monthly commitments, meal preferences and lunch dates."));
+      return c;
+    }
     c.put(pill("Student Meal Planner", Tone.INFO));
     c.gap(16);
     c.put(new Wrap("Plan Your Meals.\nStretch Your Allowance.", 34, Font.BOLD, INK));
@@ -117,6 +147,7 @@ final class OnboardingPane extends JPanel {
   }
 
   private void refreshPreview() {
+    if (editing) return;
     previewBody.removeAll();
     PlanForm.Preview p = form.preview();
     long allowance = 36000, rent = 30000, commute = 2800, food = 3200, cap = 800;
@@ -182,6 +213,7 @@ final class OnboardingPane extends JPanel {
   }
 
   private void next() {
+    if (saving) return;
     switch (step()) {
       case PROFILE -> {
         if (checkProfile()) {
@@ -195,8 +227,38 @@ final class OnboardingPane extends JPanel {
           render();
         }
       }
-      default -> PlanPane.review(desk, form);
+      default -> {
+        if (editing) saveProfile();
+        else PlanPane.review(desk, form);
+      }
     }
+  }
+
+  private void saveProfile() {
+    Plan plan = form.collect(true);
+    if (plan == null) return;
+    Profile profile = who;
+    desk.save(this, () -> desk.service.updateProfile(plan, profile), new Desk.Outcome() {
+      public void busy(boolean on) {
+        saving = on;
+        next.setEnabled(!on);
+        back.setEnabled(!on);
+        cancel.setEnabled(!on);
+      }
+
+      public void saved() {
+        desk.setProfile(profile);
+        desk.closeProfile();
+      }
+
+      public void invalid(ValidationException ex) {
+        form.showInvalid(ex);
+      }
+
+      public void failed(String message) {
+        planBanner.show(message);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- step: profile
@@ -239,6 +301,7 @@ final class OnboardingPane extends JPanel {
     c.put(ageF);
     c.gap(12);
     c.put(campusF);
+    if (editing) return;
     c.gap(16);
     Btn demo = secondary("Load Demo Profile (Aina)", this::useDemoProfile);
     demo.setName("onb.demo");
@@ -250,28 +313,17 @@ final class OnboardingPane extends JPanel {
     nameF.clear();
     ageF.clear();
     campusF.clear();
-    boolean ok = true;
-    String n = name.getText().strip(), a = age.getText().strip(), cp = campus.getText().strip();
-    if (n.isEmpty()) {
-      nameF.fail("Enter the name to show.");
-      ok = false;
-    } else if (n.length() > 40) {
-      nameF.fail("Use 40 characters or fewer.");
-      ok = false;
-    }
-    if (!a.isEmpty() && !a.matches("[0-9]{1,3}")) {
-      ageF.fail("Enter a whole number, or leave this blank.");
-      ok = false;
-    }
-    if (cp.length() > 60) {
-      campusF.fail("Use 60 characters or fewer.");
-      ok = false;
-    }
-    if (ok) {
-      who = new Desk.Profile(n, a, cp);
-      desk.setProfile(who);
-    }
-    return ok;
+    Profile entered = new Profile(name.getText().strip(), age.getText().strip(), campus.getText().strip());
+    String nameError = entered.invalidName();
+    String ageError = entered.invalidAge();
+    String campusError = entered.invalidCampus();
+    if (nameError != null) nameF.fail(nameError);
+    if (ageError != null) ageF.fail(ageError);
+    if (campusError != null) campusF.fail(campusError);
+    if (nameError != null || ageError != null || campusError != null) return false;
+    who = entered;
+    if (!editing) desk.setProfile(who);
+    return true;
   }
 
   private void useDemoProfile() {
@@ -291,6 +343,7 @@ final class OnboardingPane extends JPanel {
     c.put(planBanner);
     if (planBanner.isVisible()) c.gap(10);
     c.put(form.commitmentsContent());
+    if (editing) return;
     c.gap(12);
     Btn b = link("Skip setup and use the full plan form", desk::showMainWithPlanForm);
     b.setName("onb.fullform");
@@ -307,7 +360,7 @@ final class OnboardingPane extends JPanel {
     summaryCard.gap(8);
     summaryCard.put(summary);
     summaryCard.gap(10);
-    summaryCard.put(pill("The plan locks when you finish", Tone.WARN));
+    if (!editing) summaryCard.put(pill("The original food target is recorded when you finish", Tone.INFO));
     summaryCard.setName("onb.summary");
     c.put(summaryCard);
     c.gap(20);

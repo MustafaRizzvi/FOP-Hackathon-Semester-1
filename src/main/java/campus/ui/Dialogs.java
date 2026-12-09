@@ -244,17 +244,6 @@ final class Dialogs {
                         : ".  " + after.remainder() + " sen held."),
                 ACCENT));
     c.put(g);
-    MealFinder.Result found = MealFinder.find(data, after, desk.departure);
-    String menu = found.explanation();
-    if (found.open().length > 0) {
-      MealItem m = found.open()[0];
-      menu =
-          m.name() + " costs " + rm(m.price()) + ", " + rm(after.cap() - m.price()) + " under your cap.";
-    }
-    if (!menu.isEmpty() && after.remaining() > 0) {
-      c.gap(14);
-      c.put(note("Next meal: " + menu));
-    }
     show(desk, "Receipt " + e.id, c, 500, "Done");
   }
 

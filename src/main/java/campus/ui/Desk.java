@@ -17,20 +17,16 @@ public final class Desk extends JFrame {
   static final int PLAN = 0, FINDER = 1, CHAT = 2, LEDGER = 3;
   private static final String[] NAMES = {"Monthly plan", "Lunch finder", "Expense chat", "Month ledger"};
   private static final String[] ASKS = {
-    "Set the month once. Your original food target then stays on record.",
+    "Review your monthly commitments, lunch dates and original food target.",
     "What can I spend, and where can I eat?",
-    "Describe a purchase. You review every detail before it is saved.",
+    "Ask about your spending, find campus food and drinks, or chat.",
     "Where the allowance went, against the original plan."
   };
-
-  /** Who the setup flow was for. Age and campus may be empty. */
-  record Profile(String name, String age, String campus) {}
 
   LedgerService service;
   MealFinder.MealPlan ondeweiCart = new MealFinder.MealPlan();
   final ChatInterpreter interpreter;
   final boolean demo;
-  LocalTime departure = LocalTime.of(11, 25);
   Category ledgerFilter;
   String ledgerSelected;
 
@@ -38,6 +34,7 @@ public final class Desk extends JFrame {
   private final JPanel root = new JPanel(cards);
   private final JPanel setup = new JPanel(new BorderLayout());
   private final JPanel host = new JPanel(new BorderLayout());
+  private final JPanel profilePage = new JPanel(new BorderLayout());
   private final Btn[] nav = new Btn[4];
   private final JPanel tabs = new JPanel();
   private final JPanel right = new JPanel();
@@ -47,9 +44,10 @@ public final class Desk extends JFrame {
   private final Runnable rollover;
   private ResetHandler resetHandler;
   private Profile profile;
-  private boolean inSetup, resetting;
+  private boolean inSetup, editingProfile, resetting;
   private int current;
   private LocalDate displayedDay;
+  private LocalDate displayedRealDay = LocalDate.now(LedgerService.KL);
   private ChatPane chat;
   private JPopupMenu userMenu;
 
@@ -69,6 +67,8 @@ public final class Desk extends JFrame {
     root.setOpaque(false);
     root.add(host, "main");
     root.add(setup, "setup");
+    profilePage.setOpaque(false);
+    root.add(profilePage, "profile");
     add(root);
 
     setMinimumSize(new Dimension(940, 640));
@@ -79,12 +79,14 @@ public final class Desk extends JFrame {
     setSize(Math.min(1180, screen.width - 60), Math.min(800, screen.height - 40));
     setLocationRelativeTo(null);
     displayedDay = service.today();
-    if (demo) {
-      setProfile(new Profile("Aina", "", "Universiti Malaya"));
-      finishSetup(service.data() == null ? PLAN : FINDER);
-    } else if (service.data() != null) {
-      setProfile(new Profile("Student", "", ""));
+    if (service.data() != null) {
+      Profile saved = service.data().profile;
+      setProfile(saved != null ? saved : demo ? new Profile("Aina", "", "Universiti Malaya")
+          : new Profile("Student", "", ""));
       finishSetup(FINDER);
+    } else if (demo && !service.wasReset()) {
+      setProfile(new Profile("Aina", "", "Universiti Malaya"));
+      finishSetup(PLAN);
     } else showSetup();
     Timer timer = new Timer(1000, e -> tick());
     timer.start();
@@ -228,6 +230,7 @@ public final class Desk extends JFrame {
       user.putClientProperty("tight", compact);
       user.setToolTipText("Profile and reset");
       user.getAccessibleContext().setAccessibleName("Profile menu for " + first);
+      user.setEnabled(!editingProfile);
       user.addActionListener(e -> openUserMenu(user));
       right.add(user);
     }
@@ -242,7 +245,7 @@ public final class Desk extends JFrame {
     who.addActionListener(e -> showProfile());
     m.add(who);
     m.addSeparator();
-    JMenuItem reset = new JMenuItem("Reset Demo Profile");
+    JMenuItem reset = new JMenuItem("Reset and Restart");
     reset.setName("top.reset");
     reset.addActionListener(e -> confirmReset());
     m.add(reset);
@@ -255,16 +258,25 @@ public final class Desk extends JFrame {
   }
 
   private void showProfile() {
-    StringBuilder s = new StringBuilder("Name: ").append(profile.name());
-    if (!profile.age().isBlank()) s.append("\nAge: ").append(profile.age());
-    if (!profile.campus().isBlank()) s.append("\nCampus: ").append(profile.campus());
-    s.append("\nMonth: ").append(month(YearMonth.from(service.today())));
-    Dialogs.info(this, "Profile", s.toString());
+    editingProfile = true;
+    profilePage.add(new OnboardingPane(this, true));
+    cards.show(root, "profile");
+    for (Btn button : nav) {
+      button.setEnabled(false);
+      button.setCurrent(false);
+    }
+    refreshHeader();
+  }
+
+  void closeProfile() {
+    editingProfile = false;
+    profilePage.removeAll();
+    finishSetup(current);
   }
 
   // ---------------------------------------------------------------- profile, setup and reset
 
-  /** Supplies the callback that clears stored data for "Reset Demo Profile". */
+  /** Supplies the callback that clears stored data for Reset and Restart. */
   public void useResetHandler(ResetHandler handler) {
     this.resetHandler = handler;
   }
@@ -283,8 +295,10 @@ public final class Desk extends JFrame {
     if (resetting) return;
     if (!Dialogs.confirmDestructive(
         this,
-        "Reset demo profile?",
-        "This will clear your current profile, monthly plan, and local ledger entries, and return to the initial setup screen.",
+        "Reset and restart?",
+        "This permanently deletes your saved profile and preferences, every saved monthly plan, "
+            + "all receipts and their revision history in this data folder, your current Ondewei cart, "
+            + "and your current expense chat session. The app will return to onboarding.",
         "Reset & Restart",
         "Cancel")) return;
     runReset();
@@ -299,39 +313,28 @@ public final class Desk extends JFrame {
       return;
     }
     resetting = true;
-    new SwingWorker<LedgerService, Void>() {
-      @Override
-      protected LedgerService doInBackground() throws Exception {
-        return resetHandler.reset();
-      }
-
-      @Override
-      protected void done() {
-        resetting = false;
+    try {
+      while (true) {
         try {
-          LedgerService fresh = get();
-          service = fresh;
-          ondeweiCart = new MealFinder.MealPlan();
-          chat = null;
-          ledgerFilter = null;
-          ledgerSelected = null;
-          departure = LocalTime.of(11, 25);
-          displayedDay = fresh.today();
-          profile = null;
-          showSetup();
-        } catch (InterruptedException ex) {
-          Thread.currentThread().interrupt();
-        } catch (ExecutionException ex) {
-          String why = ex.getCause() == null ? String.valueOf(ex) : ex.getCause().getMessage();
-          if (Dialogs.confirm(
-              Desk.this,
-              "Could not reset",
-              why + "\n\nNothing was changed. Retry, or cancel and keep your data.",
-              "Retry",
-              "Cancel")) runReset();
+          service = resetHandler.reset();
+          break;
+        } catch (StorageException ex) {
+          if (!Dialogs.confirm(this, "Could not reset", ex.getMessage(), "Retry", "Cancel")) return;
         }
       }
-    }.execute();
+      ondeweiCart = new MealFinder.MealPlan();
+      if (chat != null) chat.reset();
+      chat = null;
+      host.removeAll();
+      ledgerFilter = null;
+      ledgerSelected = null;
+      displayedDay = service.today();
+      profile = null;
+      userMenu = null;
+      showSetup();
+    } finally {
+      resetting = false;
+    }
   }
 
   void showSetup() {
@@ -353,6 +356,7 @@ public final class Desk extends JFrame {
     inSetup = false;
     getRootPane().setDefaultButton(null);
     cards.show(root, "main");
+    setup.removeAll();
     showPage(page);
   }
 
@@ -363,15 +367,22 @@ public final class Desk extends JFrame {
   // ---------------------------------------------------------------- shell
 
   private void tick() {
+    if (resetting) return;
     LocalDate now = service.today();
-    if (now.equals(displayedDay)) return;
+    LocalDate realDay = LocalDate.now(LedgerService.KL);
+    boolean realDayChanged = !realDay.equals(displayedRealDay);
+    displayedRealDay = realDay;
+    if (now.equals(displayedDay)) {
+      if (realDayChanged && !inSetup && !editingProfile && current == FINDER) showPage(FINDER);
+      return;
+    }
     if (!YearMonth.from(now).equals(YearMonth.from(displayedDay))) {
       dispose();
       rollover.run();
       return;
     }
     displayedDay = now;
-    if (inSetup) return;
+    if (inSetup || editingProfile) return;
     if (current != CHAT) showPage(current);
   }
 
@@ -412,6 +423,11 @@ public final class Desk extends JFrame {
     host.add(pane, BorderLayout.CENTER);
     host.revalidate();
     host.repaint();
+  }
+
+  void refreshAfterChatWrite() {
+    if (!inSetup && !editingProfile && (current == LEDGER || current == FINDER)) showPage(current);
+    else refreshHeader();
   }
 
   void budgetDetails() {

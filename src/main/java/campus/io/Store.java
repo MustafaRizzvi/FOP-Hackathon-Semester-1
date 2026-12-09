@@ -9,10 +9,14 @@ import java.nio.channels.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.*;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class Store implements AutoCloseable {
   private final Path directory;
   private final FileChannel writer;
+  private static final String RESET_PENDING = ".reset-pending";
+  private static final String RESET_COMPLETE = ".reset-complete";
 
   public Store(Path directory) throws StorageException {
     this.directory = directory;
@@ -25,6 +29,8 @@ public final class Store implements AutoCloseable {
               StandardOpenOption.CREATE,
               StandardOpenOption.WRITE);
       if (channel.tryLock() == null) throw new IOException("This data folder is already open.");
+      restoreReset();
+      cleanReset();
       writer = channel;
     } catch (IOException | RuntimeException ex) {
       if (channel != null)
@@ -44,6 +50,60 @@ public final class Store implements AutoCloseable {
 
   public Path directory() {
     return directory;
+  }
+
+  public boolean wasReset() {
+    return Files.isDirectory(directory.resolve(RESET_COMPLETE));
+  }
+
+  /** Stages only app snapshots. The directory rename commits the reset under the writer lock. */
+  public void reset() throws StorageException {
+    Path pending = directory.resolve(RESET_PENDING);
+    Path complete = directory.resolve(RESET_COMPLETE);
+    try {
+      restoreReset();
+      cleanReset();
+      Files.deleteIfExists(complete);
+      Files.createDirectory(pending);
+      try (var files = Files.newDirectoryStream(directory)) {
+        for (Path file : files) {
+          String name = file.getFileName().toString();
+          if (name.matches("[0-9]{4}-[0-9]{2}(\\.txt|-[0-9]+\\.tmp)")
+              && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+            Files.move(file, pending.resolve(name), ATOMIC_MOVE);
+        }
+      }
+      Files.move(pending, complete, ATOMIC_MOVE);
+    } catch (IOException | RuntimeException ex) {
+      try {
+        restoreReset();
+      } catch (IOException rollback) {
+        ex.addSuppressed(rollback);
+        throw new StorageException(
+            "Could not restore the staged data. Close the app and reopen it to retry recovery.", ex);
+      }
+      throw new StorageException("Could not reset the data folder. " + ex.getMessage(), ex);
+    }
+    cleanReset();
+  }
+
+  private void restoreReset() throws IOException {
+    Path pending = directory.resolve(RESET_PENDING);
+    if (!Files.isDirectory(pending)) return;
+    try (var files = Files.newDirectoryStream(pending)) {
+      for (Path file : files) Files.move(file, directory.resolve(file.getFileName()), ATOMIC_MOVE);
+    }
+    Files.delete(pending);
+  }
+
+  private void cleanReset() {
+    Path complete = directory.resolve(RESET_COMPLETE);
+    if (!Files.isDirectory(complete)) return;
+    try (var files = Files.newDirectoryStream(complete)) {
+      for (Path file : files) Files.deleteIfExists(file);
+    } catch (IOException ex) {
+      System.err.println("Could not purge reset files. Cleanup will be retried on launch: " + ex.getMessage());
+    }
   }
 
   private static String encode(String value) {
@@ -90,6 +150,10 @@ public final class Store implements AutoCloseable {
           dates.append(p.slot(i));
         }
         row(out, "SLOTS", dates.toString());
+        if (d.profile != null)
+          row(out, "PROFILE", d.profile.name(), d.profile.age(), d.profile.campus());
+        if (d.originalFoodTarget != Math.max(0, p.allowance - p.rent - p.commute))
+          row(out, "TARGET", Long.toString(d.originalFoodTarget));
         for (int i = 0; i < d.itemCount(); i++) {
           MealItem m = d.item(i);
           row(
@@ -118,6 +182,9 @@ public final class Store implements AutoCloseable {
               e.description,
               e.plannedLunchDate().map(LocalDate::toString).orElse("?"));
         }
+        for (var order : d.orders().entrySet())
+          row(out, "ORDER", order.getKey(), String.join(",", order.getValue()));
+        for (String id : d.undoneIds()) row(out, "UNDO", id);
       }
       Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING);
     } catch (IOException | RuntimeException ex) {
@@ -142,6 +209,24 @@ public final class Store implements AutoCloseable {
     require(f.length == count && f[0].equals(kind), "Invalid " + kind + " row");
     for (int i = 1; i < f.length; i++) f[i] = decode(f[i]);
     return f;
+  }
+
+  public List<MonthData> previousMonths(YearMonth month) throws StorageException {
+    var history = new ArrayList<MonthData>();
+    try (var files = Files.newDirectoryStream(directory, "*.txt")) {
+      for (Path file : files) {
+        String name = file.getFileName().toString();
+        if (!name.matches("[0-9]{4}-(0[1-9]|1[0-2])\\.txt")) continue;
+        YearMonth saved = YearMonth.parse(name.substring(0, 7));
+        if (saved.isBefore(month)) {
+          MonthData data = load(saved);
+          if (data != null) history.add(data);
+        }
+      }
+    } catch (IOException | DirectoryIteratorException ex) {
+      throw new StorageException("Could not read past meal purchases.", ex);
+    }
+    return history;
   }
 
   public MonthData load(YearMonth month) throws StorageException {
@@ -172,18 +257,44 @@ public final class Store implements AutoCloseable {
                   dates.length,
                   p[9].equals("1")));
   
-String line;
-boolean readingTransactions = false;
-while ((line = in.readLine()) != null) {
-    if (line.startsWith("ITEM|")) {
-        require(!readingTransactions, "ITEM row appears after TX rows");
-        readItem(d, fields(line, "ITEM", 10));
-    } else if (line.startsWith("TX|")) {       readingTransactions = true;
-        readExpense(d, fields(line, "TX", 8));
-    } else {
-        throw new IllegalArgumentException("Unknown snapshot row: " + line);
-    }
-}
+      String line = in.readLine();
+      if (line != null && line.startsWith("PROFILE|")) {
+        String[] who = fields(line, "PROFILE", 4);
+        d.profile = new Profile(who[1], who[2], who[3]);
+        require(d.profile.invalidName() == null && d.profile.invalidAge() == null
+            && d.profile.invalidCampus() == null, "Invalid profile");
+        line = in.readLine();
+      }
+      if (line != null && line.startsWith("TARGET|")) {
+        d.originalFoodTarget = Long.parseLong(fields(line, "TARGET", 2)[1]);
+        require(d.originalFoodTarget >= 0 && d.originalFoodTarget <= Money.MAX, "Invalid original target");
+        line = in.readLine();
+      }
+      boolean readingTransactions = false;
+      for (; line != null; line = in.readLine()) {
+        if (line.startsWith("ITEM|")) {
+          require(!readingTransactions, "ITEM row appears after TX rows");
+          readItem(d, fields(line, "ITEM", 10));
+        } else if (line.startsWith("TX|")) {
+          readingTransactions = true;
+          readExpense(d, fields(line, "TX", 8));
+        } else if (line.startsWith("ORDER|")) {
+          readingTransactions = true;
+          String[] order = fields(line, "ORDER", 3);
+          require(d.latest(order[1]) != null && d.orderItems(order[1]).isEmpty()
+              && order[2].matches("OW-[0-9]+-[0-9]+(,OW-[0-9]+-[0-9]+)*"),
+              "Invalid cart order");
+          d.recordOrder(order[1], List.of(order[2].split(",")));
+        } else if (line.startsWith("UNDO|")) {
+          readingTransactions = true;
+          String id = fields(line, "UNDO", 2)[1];
+          Expense receipt = d.latest(id);
+          require(receipt != null && receipt.revision == 1, "Invalid undone receipt");
+          d.undo(id);
+        } else {
+          throw new IllegalArgumentException("Unknown snapshot row: " + line);
+        }
+      }
       for (MealItem fixture : MealItem.fixtures()) {
         boolean found = false;
         for (int i = 0; i < d.itemCount(); i++) if (d.item(i).equals(fixture)) found = true;
@@ -235,6 +346,7 @@ while ((line = in.readLine()) != null) {
     require(
         number > 0 && f[1].equals(String.format(java.util.Locale.ROOT, "T%03d", number)),
         "Invalid receipt ID");
+    require(!d.isUndone(f[1]), "Revision after undo for " + f[1]);
     Expense old = d.latest(f[1]);
     int revision = Integer.parseInt(f[2]);
     require(

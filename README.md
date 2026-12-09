@@ -48,22 +48,33 @@ src/test/java/campus/
 
 **IntelliJ IDEA.** Open the extracted project folder, select JDK 25 as the Project SDK, mark `src/main/java` as **Sources Root** and `src/test/java` as **Test Sources Root**. Run `campus.Main`. For the December walkthrough set its program arguments to `--demo`. The package declarations match the directory tree.
 
-## Enable live AI expense drafts
+## Enable ILMUCode chat
 
-The Java client accepts a chat-completions endpoint. For a local setup, install Ollama, start it, and download a model. The following PowerShell session uses a 1.9 GB model. The expense screen shows **AI expense drafts** when the endpoint and model are configured. [Ollama chat-completions interface](https://docs.ollama.com/api/openai-compatibility) · [Model details](https://ollama.com/library/qwen2.5:3b)
+Create `%USERPROFILE%\.campus-lunch-budget\config.txt` on Windows, or
+`~/.campus-lunch-budget/config.txt` on macOS or Linux. Keep this file outside the repository.
+Use your ILMU Console API key and set the endpoint and model as shown below. Use a different
+model ID if your organizer assigned one.
 
-```powershell
-ollama pull qwen2.5:3b
-$env:LUNCH_AI_URL = "http://localhost:11434/v1/chat/completions"
-$env:LUNCH_AI_MODEL = "qwen2.5:3b"
-.\run.cmd --demo
+```properties
+ILMUCODE_API_URL=https://api.ilmu.ai/v1/chat/completions
+ILMUCODE_MODEL=nemo-super
+ILMUCODE_API_KEY=PASTE_KEY_HERE
 ```
 
-If using Ollama from the CLI without its desktop service, run `ollama serve` in another terminal. For a hosted provider, supply its full HTTPS chat-completions URL, model ID and bearer token in the process environment (`LUNCH_AI_KEY`). On macOS/Linux, use `export LUNCH_AI_URL=...` and `export LUNCH_AI_MODEL=...`. Restart the app after changing the environment.
+The same names can be set in the launch environment instead. Environment settings, including
+the aliases below, take precedence over the local file.
 
-**Try it.** Open Expense chat and enter “I spent RM 8.50 on lunch at the canteen.” Review the amount, date, description and category. Select the planned lunch only if this purchase uses that date. Confirm writes the entry. “Lunch and bus fare came to RM 12” followed by “RM 8 and RM 4” exercises clarification and separate confirmations.
+| Variable | Value | Legacy environment alias |
+| --- | --- | --- |
+| `ILMUCODE_API_URL` | Full HTTPS chat-completions endpoint | `LUNCH_AI_URL` |
+| `ILMUCODE_MODEL` | Model ID from your ILMUCode configuration | `LUNCH_AI_MODEL` |
+| `ILMUCODE_API_KEY` | Bearer API key | `LUNCH_AI_KEY` |
 
-**Offline behaviour.** With no endpoint, normal mode offers manual entry. In `--demo` mode, the four example buttons use a labelled, deterministic rehearsal interpreter. Other messages open manual review. A failed live request or invalid model response also opens manual review with the error. Use a configured live endpoint to demonstrate AI inference.
+Run `.\run.cmd` after saving the file or setting the variables. If a setting is missing, chat names it when you send a message. **Enter manually** works without AI.
+
+Try **Log RM12 for lunch** to save an expense and see its **Undo** action. A purchase description such as **I spent RM12 on lunch** opens a review. **Log my lunch** asks for missing details. **Suggest noodles under RM10 in KK12** searches the Ondewei catalogue. A meal request without a price uses your lunch cap when one is available.
+
+With no local or environment settings, `--demo` runs the existing scripted expense walkthrough.
 
 ## Demonstrate the four screens
 
@@ -93,7 +104,7 @@ The file contains the original plan, selected slots, catalogue and all receipt r
 
 ## How the frontend connects to the backend
 
-Swing calls Java services directly in the same process. The Plan screen previews `BudgetService.calculate`. The finder calls `MealFinder.find` with the resulting cap and arrival time. Expense chat calls `ChatInterpreter` in a background worker. Its draft enters the same review dialog used for corrections. Only `LedgerService.confirm` can turn a review into a receipt, and it publishes the new state after the snapshot write succeeds.
+Swing calls Java services directly in the same process. The Plan screen previews `BudgetService.calculate`. The finder calls `MealFinder.find` with the resulting cap and arrival time. Expense chat calls ILMUCode in a background worker. Java validates the response and saves explicit logging requests through the ledger service. Other complete purchase descriptions use the review dialog. The ledger publishes changes after the snapshot write succeeds.
 
 ## Requirement evidence
 
