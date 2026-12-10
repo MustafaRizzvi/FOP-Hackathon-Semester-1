@@ -1,14 +1,35 @@
-# Campus Lunch Budget
+# Lunch Ledger
 
-Lunch Ledger is a single-user Java 25 desktop app for a student planning campus lunches in Kuala Lumpur. Set aside rent and transport, choose campus dates, and see what each remaining lunch can cost. A confirmed expense updates the meal finder and the month ledger together.
+Lunch Ledger is a Java 25 desktop budget planner for university students in Kuala Lumpur. Set aside rent and transport, plan campus lunches, browse the Ondewei menu, and track receipts in a monthly ledger.
 
-![Lunch finder showing the December plan, open vegetable rice, a wrap with unverified hours and a fruit cup without a price](docs/lunch-finder.png)
+![Lunch Ledger Dashboard showing the next lunch cap, spending, and upcoming lunches](docs/dashboard.png)
+
+## App screens
+
+| Screen | What you can do |
+| --- | --- |
+| Dashboard | See your next lunch cap, upcoming lunch dates, and recent spending. Select **Browse menu** to search the Ondewei catalogue, filter by area or outlet, and add dishes to your cart. |
+| AI assistant | Log an expense in plain language, ask about your budget or meals, or select **Enter manually**. |
+| Ledger | Review spending charts, filter receipts, and correct entries. Select **Month to date PDF** or **Whole month PDF** to export a redesigned statement with spending totals, receipt details, and a summary. |
+| Monthly plan | Set your allowance, rent, transport costs, meal preferences, and campus lunch dates. |
+
+<details>
+<summary>See the AI assistant, Ledger, and Monthly plan</summary>
+
+![AI assistant in demo mode showing example messages and manual expense entry](docs/ai-assistant.png)
+
+![Ledger showing spending charts, receipt totals, and both PDF export controls](docs/ledger.png)
+
+![Monthly plan showing allowance, rent and transport, and the selected lunch dates](docs/monthly-plan.png)
+
+</details>
+
 
 ## Run on Windows
 
 Install a **JDK 25** with `java`, `javac` and `jar` on your PATH. This project uses the JDK standard library. [Temurin JDK 25 downloads](https://adoptium.net/temurin/releases/?version=25)
 
-1. Clone the repository, or use **Code → Download ZIP** on GitHub and extract the entire folder. Keep the folder structure as supplied.
+1. Clone the repository, or use **Code > Download ZIP** on GitHub and extract the entire folder. Keep the folder structure as supplied.
 2. Open PowerShell in the folder containing `run.cmd`. Check that `java -version` and `javac -version` both report 25.
 3. Run the first command below for Aina’s December walkthrough. For your own current Kuala Lumpur month, use the second command.
 
@@ -34,13 +55,14 @@ On macOS or Linux use `sh run.sh test` and `sh run.sh build`. The tests create t
 ```text
 run.cmd                         Windows build, test and launch
 run.sh                          macOS/Linux build, test and launch
-docs/lunch-finder.png           Screenshot from the Swing app
+docs/                          Screenshots of the redesigned Swing app
 src/main/java/campus/
     Main.java                   Entry point, clock, data folder and AI configuration
     model/                      Plan, catalogue items, expenses, amounts and month arrays
     service/                    Budget arithmetic, meal matching, review tokens and ledger writes
     io/                         UTF-8 snapshot reader/writer, locking and storage errors
     ai/                         HTTP client, JSON reader, clarification and draft decoding
+    report/                     Monthly statement PDF rendering
     ui/                         Swing screens, review dialog, controller and visual theme
 src/test/java/campus/
     Acceptance.java             Executable December and boundary checks
@@ -57,7 +79,7 @@ model ID if your organizer assigned one.
 
 ```properties
 ILMUCODE_API_URL=https://api.ilmu.ai/v1/chat/completions
-ILMUCODE_MODEL=nemo-super
+ILMUCODE_MODEL=ilmu-v3.1
 ILMUCODE_API_KEY=PASTE_KEY_HERE
 ```
 
@@ -76,25 +98,19 @@ Try **Log RM12 for lunch** to save an expense and see its **Undo** action. A pur
 
 With no local or environment settings, `--demo` runs the existing scripted expense walkthrough.
 
-## Demonstrate the four screens
+## Walk through the demo
 
-| Screen | Action | What to look for |
-| --- | --- | --- |
-| Monthly plan | Launch `--demo`, review the four selected dates, then select **Review monthly plan → Save plan**. | RM 360 allowance less RM 300 rent and RM 28 transport leaves RM 32 for four lunches. The original target is locked. |
-| Lunch finder | Leave departure at 11:25 and open **Budget details**. | A 35-minute journey gives a noon arrival. Vegetable rice fits the RM 8 cap by RM 0.10. The wrap has unverified hours. The fruit cup has an unknown price. |
-| Expense chat | Confirm the rent and bus-pass examples. Try the combined lunch-and-bus message and cancel. Then confirm the RM 8.50 lunch with its date checked. | Rent and bus payments leave the initial cap intact. The lunch receives ID T003. RM 23.50 remains for three lunches, with a cap of RM 7.83 and one sen held. |
-| Month ledger | Select **Food**, select T003 and choose **Correct receipt**. Change the amount to 8.20 and confirm. Open **History**. | The latest revision gives RM 23.80 remaining and a RM 7.93 cap. History retains the RM 8.50 receipt. |
+1. Open **Monthly plan**, review the four selected dates, and select **Save plan**. An RM 360 allowance minus RM 300 rent and RM 28 transport leaves RM 32 for four lunches.
+2. On **Dashboard**, check the RM 8 lunch cap. Select **Browse menu**, filter the Ondewei catalogue, and use **View cart** to review selected dishes.
+3. In **AI assistant**, try the rent, bus-pass, and RM 8.50 lunch examples. Confirm the lunch with its planned date selected.
+4. Open **Ledger** and filter to **Food**. Review the receipt history, then export a **Month to date PDF**. The report can still be exported when the AI summary service is unavailable.
 
-Close and reopen with `--demo` to check persistence. For the remainder of the walkthrough, advance the demo clock in order, closing the app between dates. Use **Enter manually** for the RM 7.90 vegetable rice, selecting FOOD and the matching planned date each time.
+Close and reopen with the same demo data to check that your receipts persist. To advance the demo clock, close the app before launching it again with a different date.
 
 ```powershell
 .\run.cmd --demo --date 2026-12-08
-.\run.cmd --demo --date 2026-12-15
-.\run.cmd --demo --date 2026-12-22
-.\run.cmd --demo --date 2026-12-31
 ```
 
-After 22 December, the finder shows **No lunches planned** and RM 0.10 remaining. On 31 December, Food totals RM 31.90 against RM 32 planned. Actual spending totals RM 359.90. Each category button opens the contributing receipts.
 
 ## Where data is saved
 
@@ -104,7 +120,7 @@ The file contains the original plan, selected slots, catalogue and all receipt r
 
 ## How the frontend connects to the backend
 
-Swing calls Java services directly in the same process. The Plan screen previews `BudgetService.calculate`. The finder calls `MealFinder.find` with the resulting cap and arrival time. Expense chat calls ILMUCode in a background worker. Java validates the response and saves explicit logging requests through the ledger service. Other complete purchase descriptions use the review dialog. The ledger publishes changes after the snapshot write succeeds.
+Swing calls Java services directly in the same process. Monthly plan previews `BudgetService.calculate`. The Dashboard and Ondewei menu use the budget and catalogue services for meal recommendations. The AI assistant calls ILMUCode in a background worker. Java validates the response and saves explicit logging requests through the ledger service. Other complete purchase descriptions use the review dialog. The ledger publishes changes after the snapshot write succeeds.
 
 ## Requirement evidence
 
@@ -120,10 +136,10 @@ Swing calls Java services directly in the same process. The Plan screen previews
 
 ## GitHub workflow
 
-Clone the shared repository to get the complete file tree and `main` branch.
+Clone the branch that contains the redesigned app.
 
 ```sh
-git clone https://github.com/MustafaRizzvi/FOP-Hackathon-Semester-1.git
+git clone --branch integration/frontend-demo https://github.com/MustafaRizzvi/FOP-Hackathon-Semester-1.git
 cd FOP-Hackathon-Semester-1
 ```
 
@@ -131,9 +147,9 @@ After editing, run the acceptance checks, then commit and push from the project 
 
 ```sh
 git status
-git add src README.md
+git add src docs README.md
 git commit -m "Describe the change"
-git push origin main
+git push origin integration/frontend-demo
 ```
 
 The GUI runs on the student's computer. GitHub hosts the source. Personal monthly snapshots belong in the local data directory.
