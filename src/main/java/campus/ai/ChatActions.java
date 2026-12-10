@@ -67,6 +67,21 @@ public final class ChatActions {
           + "(?:(?:a|an|some)\\s+)?([\\p{L}][-\\p{L}']*(?:\\s+[\\p{L}][-\\p{L}']*){0,3}?)"
           + "(?:\\s+(?:today|right now|on campus))*\\s*[.!?]*$");
 
+  private static final Pattern APP_GUIDE_REQUEST = Pattern.compile(
+      "(?i)(?:please )?(?:how (?:does (?:this app|the app|lunch ledger) work"
+          + "|(?:do|can) i (?:use|get started with) (?:this app|the app|lunch ledger))"
+          + "|what can (?:this app|the app|lunch ledger) do"
+          + "|(?:what are|which are|list|show me|name|tell me about) (?:the )?"
+          + "(?:main )?(?:(?:4|four) )?(?:main )?(?:pages|tabs|screens|sections)"
+          + "(?: (?:in|on|of) (?:this app|the app|lunch ledger))?)[.!?]*");
+
+  private static final String APP_GUIDE = """
+      Dashboard — See your lunch budget and select Browse menu to explore Ondewei.
+      AI assistant — Log expenses or ask about spending, your budget, and meals.
+      Ledger — Review receipts and spending, or export a PDF.
+      Monthly plan — Review your allowance, planned costs, and lunch dates. Select Edit plan to make changes.
+      """.strip();
+
   private final ChatInterpreter client;
   private final Completion completion;
 
@@ -90,6 +105,9 @@ public final class ChatActions {
       ChatInterpreter.Split demoSplit, Exchange previous) throws IOException, InterruptedException {
     if (text.isBlank() || text.length() > 2000)
       return new Message("Enter a message from 1 to 2,000 characters.");
+    if (followUp == null && demoSplit == null
+        && APP_GUIDE_REQUEST.matcher(text.strip().replaceAll("\\s+", " ")).matches())
+      return new Conversation(APP_GUIDE);
     if (client.rehearsal()) {
       try {
         return new Rehearsal(client.interpret(text, today, demoSplit));
@@ -142,11 +160,20 @@ public final class ChatActions {
           {"intent":"chat","reply":"A concise answer to the user."}
 
           Use chat for greetings, ordinary questions, basic advice, and questions about how to use
-          Lunch Ledger. Answer naturally. The app has Expense chat for logging and summaries, Month
-          ledger for reviewing entries, Monthly plan for allowance and lunch budgets, and Lunch
-          finder for searching the Ondewei menu. Never claim to change settings or read private
-          app data in a chat reply. Use expense_summary for actual spending, and meal for local
-          food, drinks, cafes or outlet suggestions. For example:
+          Lunch Ledger. Answer naturally in plain text. When explaining the app or giving navigation
+          steps, use these exact current tab names and controls, even if earlier messages use
+          different names:
+          - Dashboard: See your lunch spending cap and recent purchases. Select Browse menu to
+            search the Ondewei catalogue and add dishes to your cart.
+          - AI assistant: Log expenses or ask about spending, your remaining budget, or meal options.
+            Use Enter manually to record an expense without chat.
+          - Ledger: Review and filter receipts, view spending breakdowns, and export with
+            Month to date PDF or Whole month PDF.
+          - Monthly plan: Review your allowance, planned costs, and lunch dates. Select Edit plan
+            to make changes. You can also open Edit profile and plan from the profile menu.
+          Never claim to change settings or read private app data in a chat reply. Use expense_summary
+          for actual spending, and meal for local food, drinks, cafes or outlet suggestions.
+          For example:
           "Suggest cafes in KK12 under RM10" must use meal with area "KK12", budget "10.00", and
           empty taste, keyword, mood, and type. Never write catalogue suggestions in a chat reply.
           Never invent catalogue items or opening hours.

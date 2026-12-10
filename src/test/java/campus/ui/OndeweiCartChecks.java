@@ -86,10 +86,8 @@ public final class OndeweiCartChecks {
           "recommendations can view the cart");
       picks.setRowSelectionInterval(0, 0);
       find(recommendations, JCheckBox.class, "ondewei.limit").doClick(0);
-      check(addPick.isEnabled(), "changing a filter leaves the current result until applied");
-      JButton filter = find(recommendations, JButton.class, "ondewei.filter");
+      check(!addPick.isEnabled(), "changing a filter applies at once and clears the old selection");
       find(recommendations, JCheckBox.class, "ondewei.previouslyBought").doClick(0);
-      filter.doClick(0);
       check(picks.getRowCount() == 2 && !addPick.isEnabled(),
           "applying previously bought shows only the two receipt items and clears selection");
       select(picks, "Nasi Ayam Penyet", "Ayam Geprek KK12");

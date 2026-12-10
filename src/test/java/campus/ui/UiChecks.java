@@ -66,7 +66,7 @@ public final class UiChecks {
     return hit[0];
   }
 
-  static Component find(Window w, String name) {
+  static Component find(Component w, String name) {
     Component[] hit = new Component[1];
     collect(w, c -> { if (name.equals(c.getName()) && hit[0] == null) hit[0] = c; });
     return hit[0];
@@ -92,45 +92,72 @@ public final class UiChecks {
 
   static void click(String name) throws Exception {
     Component c = find(name);
+    // on phone widths the page pills move to the bottom tab bar
+    if ((c == null || !c.isShowing()) && name.startsWith("nav.")) {
+      Component tab = find("tab." + name.substring(4));
+      if (tab != null && tab.isShowing()) c = tab;
+    }
     if (c == null) throw new IllegalStateException("No component named " + name);
     later(((AbstractButton) c)::doClick);
   }
 
-  static void clickText(Window w, String text) throws Exception {
+  static void clickText(Component w, String text) throws Exception {
     Component[] hit = new Component[1];
     collect(w, c -> { if (c instanceof AbstractButton b && text.equals(b.getText()) && hit[0] == null) hit[0] = c; });
     if (hit[0] == null) throw new IllegalStateException("No button '" + text + "' in " + title(w));
     later(((AbstractButton) hit[0])::doClick);
   }
 
-  static String title(Window w) {
+  static String title(Component w) {
+    if (w instanceof Sheet s) return s.title;
+    if (w instanceof Toast t) { Component l = find(t, "toast.title"); return l instanceof JLabel j ? j.getText() : ""; }
     return w instanceof Dialog d ? d.getTitle() : w instanceof Frame f ? f.getTitle() : "";
   }
 
-  static Window await(String prefix) throws Exception {
+  /** The in-window sheet, toast or (legacy) dialog whose title starts with {@code prefix}. */
+  static Component showing(String prefix) {
+    Component[] hit = new Component[1];
+    try {
+      edt(() -> {
+        for (Sheet s : Sheet.all()) if (!s.isClosed() && s.isShowing() && s.title.startsWith(prefix)) hit[0] = s;
+        Toast t = Toast.current();
+        if (hit[0] == null && t != null && t != seenToast && t.isShowing() && title(t).startsWith(prefix)) hit[0] = t;
+        if (hit[0] == null)
+          for (Window w : Window.getWindows())
+            if (w.isShowing() && w instanceof Dialog && title(w).startsWith(prefix)) hit[0] = w;
+      });
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
+    return hit[0];
+  }
+
+  static Toast seenToast;
+
+  static Component await(String prefix) throws Exception {
     for (int i = 0; i < 120; i++) {
-      for (Window w : Window.getWindows())
-        if (w.isShowing() && title(w).startsWith(prefix) && w instanceof Dialog) {
-          Thread.sleep(300);
-          edt(() -> {});
-          return w;
-        }
+      Component c = showing(prefix);
+      if (c != null) {
+        if (c instanceof Toast t) seenToast = t;
+        Thread.sleep(300);
+        edt(() -> {});
+        return c;
+      }
       Thread.sleep(100);
     }
-    throw new IllegalStateException("Window not shown: " + prefix);
+    throw new IllegalStateException("Panel not shown: " + prefix);
   }
 
   static void awaitGone(String prefix) throws Exception {
     for (int i = 0; i < 120; i++) {
-      boolean there = false;
-      for (Window w : Window.getWindows()) there |= w.isShowing() && title(w).startsWith(prefix) && w instanceof Dialog;
+      boolean there = showing(prefix) != null;
       if (!there) {
         settle();
         return;
       }
       Thread.sleep(100);
     }
-    throw new IllegalStateException("Window still shown: " + prefix);
+    throw new IllegalStateException("Panel still shown: " + prefix);
   }
 
   static void setText(String name, String value) throws Exception {
@@ -161,8 +188,10 @@ public final class UiChecks {
         if (w.isShowing())
           collect(w, c -> {
             if (!c.isShowing() || c.getWidth() == 0) return;
-            boolean text = c instanceof JLabel l && !l.getText().isEmpty() || c instanceof AbstractButton;
-            if (text && c.getPreferredSize().width > c.getWidth() + 1) {
+            boolean text = c instanceof JLabel l && l.getText() != null && !l.getText().isEmpty() || c instanceof AbstractButton;
+            // example prompts shorten with an ellipsis on purpose and show the full text as a tooltip
+            boolean example = c.getName() != null && c.getName().endsWith(".example");
+            if (text && !example && c.getPreferredSize().width > c.getWidth() + 1) {
               n[0]++;
               bad[0] += " [clipped " + c.getClass().getSimpleName() + " " + (c instanceof JLabel l ? l.getText() : ((AbstractButton) c).getText()) + " " + c.getPreferredSize().width + ">" + c.getWidth() + "]";
             }
@@ -178,7 +207,8 @@ public final class UiChecks {
   }
 
   /** The focus traversal policy visits the named controls in this order, so Tab reaches them all. */
-  static void tabOrder(String screen, Window w, String... names) throws Exception {
+  static void tabOrder(String screen, Component w0, String... names) throws Exception {
+    Container w = (Container) w0;
     int[] at = new int[names.length];
     edt(() -> {
       FocusTraversalPolicy pol = w.getFocusTraversalPolicy();
@@ -198,7 +228,7 @@ public final class UiChecks {
   }
 
   /** Every control a student can reach has an accessible name, and Tab can reach all of them. */
-  static void accessibility(String screen, Window root) throws Exception {
+  static void accessibility(String screen, Component root) throws Exception {
     int[] unnamed = {0};
     String[] which = {""};
     edt(() ->
@@ -307,7 +337,6 @@ public final class UiChecks {
     String plan = screenTexts();
     check(plan.contains("RM 360.00 − RM 300.00 − RM 28.00 = RM 32.00 for food"), "plan shows the calculation before Save");
     check(plan.contains("4 lunches at RM 8.00 each"), "plan shows lunches and per-lunch cap before Save");
-    check(plan.contains("Saving records the original food target"), "plan explains when it records the original target");
     shot(d, "01-plan");
     noSideways("plan");
     accessibility("plan", d);
@@ -334,12 +363,9 @@ public final class UiChecks {
     check(find("plan.rent").getAccessibleContext().getAccessibleDescription() == null, "editing a field clears its error");
 
     click("plan.review");
-    Window review = await("Review monthly plan");
-    check(texts(review).contains("Original food target"), "review shows the original food target");
-    check(texts(review).contains("edit your plan from Profile"), "review points to Profile for later edits");
-    shot(review, "03-plan-review-lock");
-    later(((AbstractButton) find(review, "plan.save"))::doClick);
-    awaitGone("Review monthly plan");
+    Component review = await("Plan saved");
+    check(texts(review).contains("RM 32.00"), "a notice confirms the saved food budget");
+    shot(d, "03-plan-saved");
     check(e.service.data() != null, "Save plan writes the plan");
     check(d.currentPage() == Desk.FINDER, "saving moves to the Lunch finder");
 
@@ -347,10 +373,12 @@ public final class UiChecks {
     String finder = screenTexts();
     check(finder.contains("RM 8.00"), "finder shows the RM 8.00 cap");
     check(finder.contains("Tue, 1 Dec"), "finder shows the next lunch date");
-    check(finder.contains("Today  " + Style.longDate(LocalDate.now(KL))), "Finder shows the current Kuala Lumpur date");
-    check(finder.contains("Recommended for you") && finder.contains("Filter")
-        && !finder.contains("Demo menu"), "Finder embeds live recommendations and filters");
-    check(finder.contains("Budget details") && finder.contains("Log expense"), "Budget details and Log expense are in reach");
+    check(finder.contains(Style.longDate(LocalDate.of(2026, 12, 1))), "Dashboard shows today's Kuala Lumpur date");
+    for (int i = 0; i < 60 && !screenTexts().contains("Recommended for you"); i++) Thread.sleep(100);
+    finder = screenTexts();
+    check(finder.contains("Recommended for you") && find("ondewei.limit") != null
+        && !finder.contains("Demo menu"), "Dashboard embeds live recommendations and filters");
+    check(finder.contains("How is this worked out?") && finder.contains("Log expense"), "Budget details and Log expense are in reach");
     check(((JLabel) find("top.status")).getText().equals("RM 32.00 left"), "the top bar shows RM 32.00 left");
     check(find("finder.hero") != null, "the Finder still shows the next planned lunch and cap");
     check(find("finder.lunchTime") == null && find("finder.update") == null
@@ -359,7 +387,7 @@ public final class UiChecks {
     noSideways("finder");
     accessibility("finder", d);
     click("finder.details");
-    Window details = await("Budget details");
+    Component details = await("Budget details");
     String dt = texts(details);
     check(dt.contains("Rent, reserved") && dt.contains("Rent, paid") && dt.contains("RM 32.00 ÷ 4 lunches = RM 8.00"), "details list commitments, dates and the cap arithmetic");
     check(dt.contains("rounded down"), "details explain rounding");
@@ -376,8 +404,8 @@ public final class UiChecks {
     accessibility("chat", d);
     tabOrder("chat", d, "chat.input", "chat.send", "chat.manual");
 
-    record("I paid RM 300 for rent.", "Review expense", "Receipt T001");
-    record("I paid RM 28 for a bus pass.", "Review expense", "Receipt T002");
+    record("I paid RM 300 for rent.", "Review expense", "Saved T001");
+    record("I paid RM 28 for a bus pass.", "Review expense", "Saved T002");
     check(e.service.data().revisionCount() == 2, "rent and bus pass are saved");
     check(e.service.budget().cap() == 800, "cap stays RM 8.00 after the commitments are paid");
 
@@ -393,7 +421,7 @@ public final class UiChecks {
 
     setText("chat.input", "I spent RM 8.50 on lunch at the canteen.");
     click("chat.send");
-    Window lunch = await("Review expense");
+    Component lunch = await("Review expense");
     AbstractButton claim = (AbstractButton) find(lunch, "review.claim");
     check(claim.isEnabled() && !claim.isSelected(), "planned-lunch choice is available and starts unchecked");
     check(claim.getText().contains("Tue, 1 Dec"), "planned-lunch choice names the 1 Dec lunch");
@@ -405,7 +433,7 @@ public final class UiChecks {
     check(!claim.isSelected(), "changing the date clears the planned-lunch choice");
     edt(() -> claim.doClick());
     later(((AbstractButton) find(lunch, "review.confirm"))::doClick);
-    Window receipt = await("Receipt T003");
+    Component receipt = await("Saved T003");
     String rt = texts(receipt);
     check(rt.contains("T003") && rt.contains("RM 8.50"), "receipt shows entry ID and amount");
     check(rt.contains("RM 0.50 over the RM 8.00 plan"), "receipt compares with the planned cap");
@@ -413,17 +441,18 @@ public final class UiChecks {
     check(rt.contains("RM 7.83"), "receipt shows the next lunch cap");
     check(rt.contains("1 sen held"), "receipt shows the held sen");
     shot(receipt, "09-receipt");
-    clickText(receipt, "Done");
-    awaitGone("Receipt T003");
+    settle();
     check(e.service.budget().cap() == 783, "ledger now caps the next lunch at RM 7.83");
     check(((JLabel) find("top.status")).getText().equals("RM 23.50 left"), "the top bar updates to RM 23.50 left after the receipt");
 
     // --- AI failure falls back to manual review with a visible error
     setText("chat.input", "I bought lunch for 5 dollars");
     click("chat.send");
-    Window failure = await("Review expense");
-    check(texts(failure).contains("Only RM purchases are supported"), "AI failure shows its reason in the review form");
-    check(screenTexts().contains("Could not read that"), "AI failure is also recorded in the chat");
+    for (int i = 0; i < 40 && !screenTexts().contains("Enter manually."); i++) Thread.sleep(100);
+    settle();
+    check(screenTexts().contains("Choose Enter manually"), "an unreadable message points the student to Enter manually");
+    click("chat.manual");
+    Component failure = await("Review expense");
     check(((JTextField) find(failure, "review.amount")).getText().isEmpty(), "manual form starts blank for the student to complete");
     shot(failure, "10-ai-failure-manual-review");
     // validation inside the form
@@ -445,30 +474,30 @@ public final class UiChecks {
     settle();
     check(d.currentPage() == Desk.LEDGER, "Month ledger opens");
     String ledger = screenTexts();
-    check(ledger.contains("Original Food Target") && ledger.contains("Actual Food Spending") && ledger.contains("Signed Variance") && ledger.contains("Total Monthly Actuals"), "ledger shows four summary cards: target, actual food, signed variance, monthly total");
+    check(ledger.contains("Total spent") && ledger.contains("Food spent") && ledger.contains("Food vs budget") && ledger.contains("Receipts"), "ledger shows four summary cards: total, food, food vs budget, receipts");
+    check(find("ledger.chart.breakdown") != null && find("ledger.chart.pace") != null, "ledger shows the allowance breakdown and food pace charts");
     shot(d, "14-ledger");
     noSideways("ledger");
     accessibility("ledger", d);
-    tabOrder("ledger", d, "ledger.filter.ALL", "ledger.table", "ledger.correct", "ledger.history");
-    click("ledger.total.FOOD");
+    tabOrder("ledger", d, "ledger.search", "ledger.filter.ALL", "ledger.correct.T003", "ledger.history.T003");
+    click("ledger.filter.FOOD");
     settle();
-    JTable table = (JTable) find("ledger.table");
-    check(table.getRowCount() == 1 && "T003".equals(table.getValueAt(0, 0)), "selecting the Food total lists exactly its receipt");
+    check(find("ledger.row.T003") != null && find("ledger.row.T001") == null, "the Food filter lists exactly its receipt");
+    check(((JLabel) find("ledger.count")).getText().contains("1 receipt"), "the filter count says 1 receipt");
     shot(d, "15-ledger-food");
-    click("ledger.correct");
-    Window fix = await("Correct T003");
+    click("ledger.correct.T003");
+    Component fix = await("Correct T003");
     check(((JTextField) find(fix, "review.amount")).getText().equals("8.50"), "correction opens the same review form with the saved values");
     check(((AbstractButton) find(fix, "review.claim")).isSelected(), "the saved planned-lunch link is preserved in the correction");
     edt(() -> ((JTextField) find(fix, "review.amount")).setText("8.20"));
     later(((AbstractButton) find(fix, "review.confirm"))::doClick);
-    Window fixed = await("Receipt T003");
+    Component fixed = await("Saved T003");
     check(texts(fixed).contains("Corrected from RM 8.50"), "correction receipt names the earlier revision");
-    clickText(fixed, "Done");
-    awaitGone("Receipt T003");
+    settle();
     check(e.service.budget().cap() == 793, "correction recalculates the cap to RM 7.93");
-    click("ledger.history");
-    Window history = await("T003 history");
-    check(texts(history).contains("8.50") && texts(history).contains("8.20") && texts(history).contains("(current)"), "history shows both revisions");
+    click("ledger.history.T003");
+    Component history = await("T003 history");
+    check(texts(history).contains("8.50") && texts(history).contains("8.20") && texts(history).contains("Current"), "history shows both revisions");
     shot(history, "16-ledger-history");
     clickText(history, "Close");
     awaitGone("T003 history");
@@ -478,11 +507,11 @@ public final class UiChecks {
     settle();
     setText("chat.input", "I paid RM 28 for a bus pass.");
     click("chat.send");
-    Window third = await("Review expense");
+    Component third = await("Review expense");
     Path away = Path.of(dir + "-away");
     Files.move(dir, away);
     later(((AbstractButton) find(third, "review.confirm"))::doClick);
-    Window retry = await("Could not save");
+    Component retry = await("Could not save");
     check(texts(retry).contains("Retry") && texts(retry).contains("Cancel"), "storage error offers Retry and Cancel");
     shot(retry, "12-storage-retry");
     clickText(retry, "Cancel");
@@ -492,10 +521,9 @@ public final class UiChecks {
     shot(third, "13-storage-not-saved");
     Files.move(away, dir);
     later(((AbstractButton) find(third, "review.confirm"))::doClick);
-    Window saved = await("Receipt T004");
+    Component saved = await("Saved T004");
     check(saved != null, "after the problem is fixed the same form saves (Retry path)");
-    clickText(saved, "Done");
-    awaitGone("Receipt T004");
+    settle();
     check(e.service.data().revisionCount() == 5, "exactly one new receipt exists after the failed and retried save");
 
     // --- Keyboard: tab order on the plan screen of a fresh month
@@ -549,9 +577,9 @@ public final class UiChecks {
     check(stepText().equals("Step 1 of 3"), "setup has three steps");
     check(find("onb.name") != null && find("onb.age") != null && find("onb.campus") != null, "Step 1 asks for display name, age and campus");
     check(find("onb.email") == null && find("onb.password") == null && find("onb.confirm") == null && find("onb.mode.signin") == null, "no email, password or sign-in controls exist");
-    String first = screenTexts();
+    String first = screenTexts().replace("No account or sign-in is needed.", "");
     check(!first.toLowerCase().contains("password") && !first.toLowerCase().contains("email") && !first.toLowerCase().contains("sign in") && !first.toLowerCase().contains("account"), "no account wording appears on Step 1 apart from saying there is none");
-    check(((AbstractButton) find("onb.demo")).getText().equals("Load Demo Profile (Aina)"), "a Load Demo Profile (Aina) button is offered");
+    check(((AbstractButton) find("onb.demo")).getText().equals("Try it with a demo student (Aina)"), "a demo student (Aina) button is offered");
     shot(d, "30-onboarding-profile");
     noSideways("onboarding profile");
     accessibility("onboarding profile", d);
@@ -591,7 +619,7 @@ public final class UiChecks {
     click("onb.next");
     settle();
     check(stepText().equals("Step 3 of 3"), "valid commitments advance to Step 3");
-    check(((AbstractButton) find("onb.next")).getText().equals("Start Planning →"), "the last step's action reads Start Planning");
+    check(((AbstractButton) find("onb.next")).getText().strip().startsWith("Save and start"), "the last step's action reads Save and start");
     String sum = screenTexts();
     check(sum.contains("Aina") && sum.contains("Universiti Malaya"), "summary shows the student's name and campus");
     check(sum.contains("RM 360.00 − RM 300.00 − RM 28.00 = RM 32.00 for food"), "summary shows the food budget");
@@ -615,13 +643,11 @@ public final class UiChecks {
 
     // finish: explicit lock, then the dashboard
     click("onb.next");
-    Window lock = await("Review monthly plan");
-    check(texts(lock).contains("original food target"), "Start Planning reviews the original food target");
-    later(((AbstractButton) find(lock, "plan.save"))::doClick);
-    awaitGone("Review monthly plan");
-    check(e.service.data() != null && !d.settingUp(), "Start Planning saves the plan and opens the dashboard");
+    for (int i = 0; i < 50 && d.settingUp(); i++) Thread.sleep(100);
+    settle();
+    check(e.service.data() != null && !d.settingUp(), "Save and start saves the plan and opens the dashboard");
     check(d.currentPage() == Desk.FINDER, "the dashboard opens on the Lunch finder");
-    check(((AbstractButton) find("top.user")).getText().equals("A  ·  Aina"), "the top bar shows the profile chip (initial and first name)");
+    check(((AbstractButton) find("top.user")).getText().equals("Aina"), "the top bar shows the profile chip with the student's name");
     check(((JLabel) find("top.status")).getText().equals("RM 32.00 left"), "the top bar shows the live food budget after setup");
     shot(d, "36-dashboard-with-profile");
     noSideways("finder with profile");
@@ -633,7 +659,7 @@ public final class UiChecks {
     for (Component c : d.userMenu().getComponents()) if (c instanceof JMenuItem) items++;
     check(items == 2 && find("top.profile") != null && find("top.reset") != null, "the chip menu has exactly Profile and Reset and Restart");
     check(find("top.signout") == null && find("top.signin") == null, "there is no sign-out or sign-in");
-    check(((AbstractButton) find("top.reset")).getText().equals("Reset and Restart"), "the reset action is labelled Reset and Restart");
+    check(((AbstractButton) find("top.reset")).getText().equals("Reset and start over"), "the reset action is labelled Reset and start over");
     shot(d.userMenu(), "36b-profile-menu");
     click("top.profile");
     settle();
@@ -644,8 +670,6 @@ public final class UiChecks {
         && ((JTextField) find("onb.campus")).getText().equals("Universiti Malaya"),
         "Profile prefills saved student details");
     setText("onb.name", "Discard me");
-    click("onb.next");
-    settle();
     check(((JTextField) find("plan.allowance")).getText().equals("360.00"),
         "Profile prefills the current allowance");
     check(find("plan.minutes") == null, "Profile does not ask for commute minutes");
@@ -671,10 +695,7 @@ public final class UiChecks {
     click("top.profile");
     settle();
     setText("onb.name", "Aina Updated");
-    click("onb.next");
-    settle();
     setText("plan.allowance", "400.00");
-    click("onb.next");
     settle();
     check(!find("plan.day.1").isEnabled() && ((AbstractButton) find("plan.day.1")).isSelected(),
         "The planned date linked to a receipt stays selected");
@@ -698,15 +719,15 @@ public final class UiChecks {
     click("top.user");
     settle();
     click("top.reset");
-    Window ask = await("Reset and restart?");
-    check(texts(ask).contains("saved profile and preferences") && texts(ask).contains("monthly plan")
+    Component ask = await("Reset and start over?");
+    check(texts(ask).contains("profile") && texts(ask).contains("monthly plan")
         && texts(ask).contains("receipts") && texts(ask).contains("cart"),
         "the confirmation explains what will be cleared");
-    check(texts(ask).contains("Cancel") && texts(ask).contains("Reset & Restart"), "the confirmation offers Cancel and Reset & Restart");
-    check(((JDialog) ask).getRootPane().getDefaultButton().getText().equals("Cancel"), "Enter chooses Cancel, not the destructive button");
+    check(texts(ask).contains("Cancel") && texts(ask).contains("Delete everything"), "the confirmation offers Cancel and Reset & Restart");
+    check(SwingUtilities.getRootPane(ask).getDefaultButton().getText().equals("Cancel"), "Enter chooses Cancel, not the destructive button");
     shot(ask, "38-reset-confirm");
     clickText(ask, "Cancel");
-    awaitGone("Reset and restart?");
+    awaitGone("Reset and start over?");
     check(calls[0] == 0 && !d.settingUp() && e.service.data().revisionCount() == 1
         && d.ondeweiCart == cart && snapshots(dir) > 0, "Reset Cancel preserves the receipts and cart");
 
@@ -714,9 +735,9 @@ public final class UiChecks {
     click("top.user");
     settle();
     click("top.reset");
-    ask = await("Reset and restart?");
-    clickText(ask, "Reset & Restart");
-    Window bad = await("Could not reset");
+    ask = await("Reset and start over?");
+    clickText(ask, "Delete everything");
+    Component bad = await("Could not reset");
     check(texts(bad).contains("The data folder is locked."), "a failed reset shows the storage error");
     shot(bad, "39-reset-failed");
     clickText(bad, "Cancel");
@@ -727,8 +748,8 @@ public final class UiChecks {
     click("top.user");
     settle();
     click("top.reset");
-    ask = await("Reset and restart?");
-    clickText(ask, "Reset & Restart");
+    ask = await("Reset and start over?");
+    clickText(ask, "Delete everything");
     bad = await("Could not reset");
     clickText(bad, "Retry");
     awaitGone("Could not reset");
@@ -766,9 +787,9 @@ public final class UiChecks {
     click("top.user");
     settle();
     click("top.reset");
-    ask = await("Reset and restart?");
-    clickText(ask, "Reset & Restart");
-    Window none = await("Reset is not connected");
+    ask = await("Reset and start over?");
+    clickText(ask, "Delete everything");
+    Component none = await("Reset is not connected");
     check(texts(none).contains("nothing was cleared"), "without a handler the app says nothing was cleared");
     clickText(none, "Close");
     awaitGone("Reset is not connected");
@@ -782,7 +803,7 @@ public final class UiChecks {
     close(e);
     e = open(LocalDate.of(2026, 12, 1), rehearsal(), false, again);
     check(!e.desk.settingUp() && e.desk.currentPage() == Desk.FINDER, "an existing plan skips setup");
-    check(((AbstractButton) find("top.user")).getText().equals("S  ·  Student"), "without a stored name the chip reads Student");
+    check(((AbstractButton) find("top.user")).getText().equals("Student"), "without a stored name the chip reads Student");
     close(e);
   }
 
@@ -818,7 +839,12 @@ public final class UiChecks {
     check(crest.getPreferredSize().height == 28, "the fallback crest is also 28px tall");
 
     Path dir = Files.createTempDirectory("ui-logo");
+    int keepW = width, keepH = height;
+    width = Math.max(width, 1280);
+    height = Math.max(height, 800);
     Env e = open(LocalDate.of(2026, 12, 1), rehearsal(), true, dir);
+    width = keepW;
+    height = keepH;
     Desk d = e.desk;
     Component logo = find("top.logo"), divider = find("top.divider");
     check(logo != null && divider != null, "the header shows the logo and a divider");
@@ -827,17 +853,22 @@ public final class UiChecks {
     Point pl = SwingUtilities.convertPoint(logo, 0, 0, d.getRootPane()), pd = SwingUtilities.convertPoint(divider, 0, 0, d.getRootPane()), pb = SwingUtilities.convertPoint(brand[0], 0, 0, d.getRootPane());
     check(pb.x + brand[0].getWidth() <= pd.x && pd.x + 1 <= pl.x, "the logo sits to the right of Lunch Ledger, after the divider");
     check(divider.getWidth() == 1, "the divider is 1px wide");
-    check(pl.y >= 0 && pl.y + logo.getHeight() <= 64, "the logo fits inside the 64px bar");
+    check(pl.y >= 0 && pl.y + logo.getHeight() <= 76, "the logo fits inside the 76px bar");
     check(logo.getAccessibleContext().getAccessibleName().equals("Universiti Malaya"), "the logo has an accessible name");
     shot(d, "41-header-logo");
     close(e);
   }
 
   static void looks() throws Exception {
-    System.out.println("Light fintech painting");
+    System.out.println("Black and mint painting");
     Style.Card card = new Style.Card(Style.CARD, Style.RULE, 20, 22, true);
     BufferedImage c = paint(card, 200, 100);
-    check((c.getRGB(3, 50) >>> 24) > 0 && (c.getRGB(3, 50) >>> 24) < 60, "a floating card paints a soft shadow around its body");
+    int shade = 0;
+    for (int y = c.getHeight() - 4; y < c.getHeight(); y++) {
+      int a = c.getRGB(100, y) >>> 24;
+      if (a > 0 && a < 60) shade = a;
+    }
+    check(shade > 0, "a floating card paints a soft shadow under its body");
     check(near(c.getRGB(100, 50), 255, 255, 255, 2), "the card body is pure white");
     Style.HeroCard hero = new Style.HeroCard(20, 24);
     BufferedImage h = paint(hero, 400, 160);
@@ -847,14 +878,14 @@ public final class UiChecks {
     sel.setSelected(true);
     BufferedImage t = paint(today, 32, 38);
     boolean ring = false;
-    for (int y = 0; y < 38; y++) ring |= near(t.getRGB(16, y), 0x0E, 0xA5, 0xE9, 40);
-    check(ring, "today is drawn with a cyan circle");
+    for (int y = 0; y < 38; y++) ring |= near(t.getRGB(16, y), 0x14, 0x16, 0x13, 40) && (t.getRGB(16, y) >>> 24) > 200;
+    check(ring, "today is drawn with an ink circle");
     BufferedImage s = paint(sel, 32, 38);
-    check(near(s.getRGB(16, 4), 0xE8, 0xF6, 0xFC, 6), "a selected lunch date has a soft ice-blue fill");
+    check(near(s.getRGB(16, 4), 0xEA, 0xFA, 0xED, 6), "a selected lunch date has a soft mint fill");
     Style.Chip chip = new Style.Chip("Rice");
     chip.setSelected(true);
     BufferedImage ch = paint(chip, 80, 34);
-    check(near(ch.getRGB(8, 17), 0x0E, 0xA5, 0xE9, 20), "a selected chip is sky-cyan");
+    check(near(ch.getRGB(8, 17), 0xEA, 0xFA, 0xED, 8), "a selected chip has a soft mint fill");
     // outlines sit inside the bounds, so no clip can shave the top or bottom arc
     Style.Btn outline = new Style.Btn("Enter manually", Style.Kind.SECONDARY, null);
     BufferedImage ob = paint(outline, 150, 36);
@@ -865,24 +896,22 @@ public final class UiChecks {
     Style.Pill badge = new Style.Pill("On plan", Style.Tone.OK);
     BufferedImage pb = paint(badge, 80, 26);
     check((pb.getRGB(40, 1) >>> 24) > 100 && (pb.getRGB(40, 24) >>> 24) > 100, "a status badge keeps its full top and bottom arcs");
-    check("lcd_hrgb".equals(System.getProperty("awt.useSystemAAFontSettings")), "LCD text anti-aliasing is requested");
+    check("on".equals(System.getProperty("awt.useSystemAAFontSettings")), "greyscale text anti-aliasing is requested");
     Style.Btn primary = new Style.Btn("Go", Style.Kind.PRIMARY, null);
-    check(near(paint(primary, 90, 40).getRGB(10, 20), 0x0E, 0xA5, 0xE9, 6), "the primary pill button is sky-cyan");
+    check(near(paint(primary, 90, 40).getRGB(20, 20), 0x14, 0x16, 0x13, 6), "the primary pill button is ink black");
   }
 
   static boolean anyShowing(String prefix) {
-    for (Window w : Window.getWindows()) if (w.isShowing() && title(w).startsWith(prefix) && w instanceof Dialog) return true;
-    return false;
+    return showing(prefix) != null;
   }
 
   static void record(String message, String reviewTitle, String receiptTitle) throws Exception {
     setText("chat.input", message);
     click("chat.send");
-    Window review = await(reviewTitle);
+    Component review = await(reviewTitle);
     later(((AbstractButton) find(review, "review.confirm"))::doClick);
-    Window receipt = await(receiptTitle);
-    clickText(receipt, "Done");
-    awaitGone(receiptTitle);
+    Component receipt = await(receiptTitle);
+    settle();
   }
 
   static void stateEmptySchedule() throws Exception {
@@ -900,7 +929,7 @@ public final class UiChecks {
     noSideways("finder (empty)");
     page(e, Desk.PLAN);
     settle();
-    check(screenTexts().contains("Edit commitments, meal preferences and lunch dates in Profile."), "saved plan points to Profile");
+    check(find("plan.edit") != null && ((AbstractButton) find("plan.edit")).getText().equals("Edit plan"), "saved plan offers Edit plan (Profile)");
     shot(e.desk, "18-plan-locked");
     page(e, Desk.LEDGER);
     settle();
@@ -918,7 +947,7 @@ public final class UiChecks {
     settle();
     String t = screenTexts();
     check(t.contains("RM 0.00"), "zero budget shows RM 0.00 available");
-    check(t.contains("Nothing left for food"), "zero budget explains there is nothing left");
+    check(t.contains("Nothing is left for food"), "zero budget explains there is nothing left");
     shot(e.desk, "20-finder-zero-budget");
     close(e);
 
@@ -951,9 +980,9 @@ public final class UiChecks {
     page(e, Desk.FINDER);
     settle();
     String t = screenTexts();
-    check(t.contains("1 planned date has passed"), "an expired unfilled date is called out");
+    check(t.contains("1 planned lunch date has passed"), "an expired unfilled date is called out");
     check(t.contains("RM 10.66"), "cap is RM 10.66 for three remaining lunches");
-    check(t.contains("2 sen held"), "two sen are held");
+    check(t.contains("2 sen rolls over"), "two sen are held for the next lunch");
     shot(e.desk, "22-finder-expired-date");
     close(e);
   }
@@ -962,7 +991,7 @@ public final class UiChecks {
   static void liveEndpoint() throws Exception {
     System.out.println("Live endpoint stays off the Swing thread");
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-    String content = "{\\\"amount\\\":\\\"8.50\\\",\\\"date\\\":\\\"2026-12-01\\\",\\\"description\\\":\\\"Lunch\\\",\\\"category\\\":\\\"FOOD\\\",\\\"needsClarification\\\":false}";
+    String content = "{\\\"intent\\\":\\\"review_expense\\\",\\\"amount\\\":\\\"8.50\\\",\\\"date\\\":\\\"2026-12-01\\\",\\\"description\\\":\\\"Lunch\\\",\\\"category\\\":\\\"FOOD\\\"}";
     byte[] reply = ("{\"choices\":[{\"message\":{\"content\":\"" + content + "\"}}]}").getBytes(StandardCharsets.UTF_8);
     server.createContext("/v1/chat/completions", ex -> {
       try { Thread.sleep(1800); } catch (InterruptedException ignored) {}
@@ -974,7 +1003,7 @@ public final class UiChecks {
     try {
       String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/chat/completions";
       Path dir = Files.createTempDirectory("ui-live");
-      Env e = open(LocalDate.of(2026, 12, 1), new ChatInterpreter(url, "test-model", null, false), false, dir);
+      Env e = open(LocalDate.of(2026, 12, 1), new ChatInterpreter(url, "test-model", "test-key", false), false, dir);
       saveDirect(e, 36000, 30000, 2800, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8), LocalDate.of(2026, 12, 15), LocalDate.of(2026, 12, 22));
       page(e, Desk.CHAT);
       settle();
@@ -992,7 +1021,7 @@ public final class UiChecks {
       check(find("chat.busy") != null, "a busy message is visible while waiting");
       check(!((AbstractButton) find("chat.send")).isEnabled(), "Interpret is disabled while waiting");
       shot(e.desk, "23-chat-waiting-for-model");
-      Window review = await("Review expense");
+      Component review = await("Review expense");
       check(((JTextField) find(review, "review.amount")).getText().equals("8.50"), "the live draft fills the review form");
       clickText(review, "Cancel");
       awaitGone("Review expense");
@@ -1000,18 +1029,21 @@ public final class UiChecks {
 
       System.out.println("Unreachable endpoint");
       dir = Files.createTempDirectory("ui-down");
-      e = open(LocalDate.of(2026, 12, 1), new ChatInterpreter("http://127.0.0.1:9/v1/chat/completions", "m", null, false), false, dir);
+      e = open(LocalDate.of(2026, 12, 1), new ChatInterpreter("http://127.0.0.1:9/v1/chat/completions", "m", "test-key", false), false, dir);
       saveDirect(e, 36000, 30000, 2800, LocalDate.of(2026, 12, 1));
       page(e, Desk.CHAT);
       settle();
       setText("chat.input", "spent 8.50 on lunch");
       click("chat.send");
-      Window failure = await("Review expense");
-      check(texts(failure).contains("Could not interpret the message"), "an unreachable model opens manual review with the error");
-      shot(failure, "24-ai-unreachable");
+      for (int i = 0; i < 100 && find("chat.error") == null; i++) Thread.sleep(100);
+      settle();
+      check(find("chat.error") != null && find("chat.retry") != null, "an unreachable model shows the failure in the chat with Retry");
+      shot(e.desk, "24-ai-unreachable");
+      click("chat.manual");
+      Component failure = await("Review expense");
+      check(failure != null, "Enter manually still opens the review form after the failure");
       clickText(failure, "Cancel");
       awaitGone("Review expense");
-      check(find("chat.error") != null, "the chat transcript shows the failure");
       close(e);
     } finally {
       server.stop(0);

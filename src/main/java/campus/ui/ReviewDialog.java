@@ -11,8 +11,11 @@ import javax.swing.*;
 import javax.swing.border.*;
 import javax.swing.event.*;
 
-/** The one review form: new expenses, split drafts and corrections all pass through it. */
-final class ReviewDialog extends JDialog {
+/**
+ * The one review form: new expenses, split drafts, cart orders and corrections all pass through
+ * it. It opens as a drawer inside the main window.
+ */
+final class ReviewDialog {
   private static final String PLACEHOLDER = "Choose a category…";
 
   private final Desk desk;
@@ -30,6 +33,7 @@ final class ReviewDialog extends JDialog {
   private Object lastCategory;
   private boolean saved, locked;
   private Expense result;
+  private final Sheet sheet;
 
   ReviewDialog(Desk desk, Draft draft, Expense base, Review token, String title, String notice) {
     this(desk, draft, base, token, title, notice, 1, 1);
@@ -44,21 +48,18 @@ final class ReviewDialog extends JDialog {
       String notice,
       int part,
       int parts) {
-    super(desk, title, true);
     this.desk = desk;
+    sheet =
+        new Sheet(
+            title,
+            base == null
+                ? "Check the details. Nothing is saved until you confirm."
+                : "The current version stays in History. Saving adds version " + (base.revision + 1) + ".");
+    sheet.setName("review");
     this.token = token;
     this.base = base;
     this.part = part;
     this.parts = parts;
-    setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
-    addWindowListener(
-        new java.awt.event.WindowAdapter() {
-          @Override
-          public void windowClosing(java.awt.event.WindowEvent e) {
-            if (cancel.isEnabled()) dispose();
-          }
-        });
-    getContentPane().setBackground(BG);
 
     amount = new Input(draft.amount() == null ? "" : draft.amount());
     date = new Input(draft.date() == null ? "" : draft.date());
@@ -77,23 +78,30 @@ final class ReviewDialog extends JDialog {
     category.setSelectedItem(draft.category() == null ? PLACEHOLDER : draft.category());
     categoryF = new Field("Category", category);
 
-    Col body = new Col();
-    body.setBorder(new EmptyBorder(20, 24, 6, 24));
-    body.put(label(title, 20, Font.BOLD, INK));
-    body.gap(4);
-    body.put(
-        note(
-            base == null
-                ? "Check every field. Nothing is saved until you confirm."
-                : "Revision " + base.revision + " stays in History. Confirming adds revision " + (base.revision + 1) + "."));
-    body.gap(12);
+    Page body = sheet.body();
     if (notice != null && !notice.isBlank()) {
       body.put(new Banner(true, notice));
       body.gap(12);
     }
-    Grid top = grid(2, 12);
+    Grid top = adaptiveGrid(2, 190, 12);
     top.add(amountF);
-    top.add(dateF);
+    Col dateCol = new Col();
+    dateCol.put(dateF);
+    LocalDate today = desk.service.today();
+    Btn todayB = link("Today", () -> date.setText(today.toString()));
+    todayB.setName("review.today");
+    Btn yesterdayB = link("Yesterday", () -> date.setText(today.minusDays(1).toString()));
+    yesterdayB.setName("review.yesterday");
+    yesterdayB.setEnabled(YearMonth.from(today.minusDays(1)).equals(YearMonth.from(today)));
+    JPanel quick = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+    quick.setOpaque(false);
+    quick.setBorder(new EmptyBorder(0, -10, 0, 0));
+    quick.add(todayB);
+    quick.add(yesterdayB);
+    quick.setAlignmentX(Component.LEFT_ALIGNMENT);
+    quick.setMaximumSize(new Dimension(Integer.MAX_VALUE, quick.getPreferredSize().height));
+    dateCol.put(quick);
+    top.add(dateCol);
     body.put(top);
     body.gap(12);
     body.put(descriptionF);
@@ -109,26 +117,12 @@ final class ReviewDialog extends JDialog {
     body.put(problem);
     body.gap(4);
 
-    confirm = primary("Confirm", this::save);
+    confirm = primary(base == null ? "Save expense" : "Save correction", this::save);
     confirm.setName("review.confirm");
-    cancel = secondary("Cancel", this::dispose);
+    cancel = secondary("Cancel", sheet::close);
     cancel.setName("review.cancel");
-    JPanel south = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 12));
-    south.setBackground(CARD);
-    south.setBorder(new MatteBorder(1, 0, 0, 0, RULE));
-    south.add(cancel);
-    south.add(confirm);
-    setLayout(new BorderLayout());
-    add(body);
-    add(south, BorderLayout.SOUTH);
-    getRootPane().setDefaultButton(confirm);
-    getRootPane()
-        .registerKeyboardAction(
-            e -> {
-              if (cancel.isEnabled()) dispose();
-            },
-            KeyStroke.getKeyStroke("ESCAPE"),
-            JComponent.WHEN_IN_FOCUSED_WINDOW);
+    sheet.actions(cancel, confirm);
+    sheet.focusFirst(draft.amount() == null || draft.amount().isBlank() ? amount : confirm);
 
     lastDate = parse();
     lastCategory = category.getSelectedItem();
@@ -153,15 +147,6 @@ final class ReviewDialog extends JDialog {
     description.getDocument().addDocumentListener(changed);
     category.addActionListener(e -> edited());
 
-    setSize(520, 560);
-    for (int i = 0; i < 3; i++) {
-      invalidateTree(getContentPane());
-      getContentPane().validate();
-    }
-    setSize(520, Math.min(body.getPreferredSize().height + 110, Math.max(400, desk.getHeight() - 40)));
-    invalidateTree(getContentPane());
-    getContentPane().validate();
-    setLocationRelativeTo(desk);
   }
 
   private LocalDate parse() {
@@ -218,7 +203,7 @@ final class ReviewDialog extends JDialog {
     Category chosen = cat instanceof Category c ? c : null;
     Expense[] receipt = new Expense[1];
     desk.save(
-        this,
+        sheet,
         () ->
             receipt[0] =
                 desk.service.confirm(
@@ -232,13 +217,14 @@ final class ReviewDialog extends JDialog {
           public void busy(boolean on) {
             confirm.setEnabled(!on && !locked);
             cancel.setEnabled(!on);
-            confirm.setText(on ? "Saving…" : "Confirm");
+            sheet.setCancellable(!on);
+            confirm.setText(on ? "Saving…" : base == null ? "Save expense" : "Save correction");
           }
 
           public void saved() {
             ReviewDialog.this.saved = true;
             ReviewDialog.this.result = receipt[0];
-            dispose();
+            sheet.close();
             desk.refreshHeader();
             Dialogs.receipt(desk, receipt[0], before, desk.service.budget(), part, parts);
           }
@@ -276,7 +262,7 @@ final class ReviewDialog extends JDialog {
   }
 
   boolean open() {
-    setVisible(true);
+    sheet.showModal(desk);
     token.cancel();
     return saved;
   }

@@ -18,7 +18,27 @@ final class ChatPane extends JPanel {
   private final ChatActions actions;
   private final Page transcript = new Page();
   private final JScrollPane scroller;
-  private final JTextArea input = new JTextArea(3, 40);
+  private final JTextArea input =
+      new JTextArea(2, 40) {
+        @Override
+        protected void paintComponent(Graphics g) {
+          super.paintComponent(g);
+          if (getText().isEmpty()) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g2.setColor(Theme.DISABLED);
+            g2.setFont(getFont());
+            Insets in = getInsets();
+            g2.drawString(
+                desk.interpreter.rehearsal()
+                    ? "Describe a purchase, e.g. I spent RM 8.50 on lunch"
+                    : "Describe a purchase or ask a question",
+                in.left,
+                in.top + g2.getFontMetrics().getAscent());
+            g2.dispose();
+          }
+        }
+      };
   private final Wrap status = new Wrap("", 13, Font.PLAIN, MUTED);
   private final Btn send, manual, cancel;
   private ChatInterpreter.Split pending;
@@ -34,10 +54,25 @@ final class ChatPane extends JPanel {
     actions = new ChatActions(desk.interpreter);
     setOpaque(false);
     setLayout(new BorderLayout());
-    transcript.setBorder(new EmptyBorder(0, 32, 16, 32));
+    transcript.setBorder(new EmptyBorder(18, 20, 12, 20));
     transcript.startAtTop = false;
+    transcript.setBackground(CARD);
     scroller = scroll(transcript);
-    add(scroller);
+    // Follow the newest message while the transcript grows, unless the student has scrolled up to read.
+    transcript.addComponentListener(
+        new java.awt.event.ComponentAdapter() {
+          @Override
+          public void componentResized(java.awt.event.ComponentEvent e) {
+            if (followBottom) SwingUtilities.invokeLater(ChatPane.this::toBottom);
+          }
+        });
+    scroller.getVerticalScrollBar().addAdjustmentListener(e -> {
+      if (e.getValueIsAdjusting()) {
+        JScrollBar bar = scroller.getVerticalScrollBar();
+        followBottom = bar.getValue() + bar.getVisibleAmount() >= bar.getMaximum() - 24;
+      }
+    });
+    scroller.getViewport().setBackground(CARD);
 
     input.setLineWrap(true);
     input.setWrapStyleWord(true);
@@ -70,6 +105,7 @@ final class ChatPane extends JPanel {
             });
 
     send = primary("Send", this::send);
+    send.setToolTipText("Send (Enter)");
     send.setName("chat.send");
     manual = secondary("Enter manually", () -> manual(null));
     manual.setName("chat.manual");
@@ -77,35 +113,73 @@ final class ChatPane extends JPanel {
     cancel.setName("chat.cancel");
 
     Col composer = new Col();
-    composer.setOpaque(true);
-    composer.setBackground(CARD);
-    composer.setBorder(
-        new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 32, 14, 32)));
-    JPanel head = new JPanel(new BorderLayout());
-    head.setOpaque(false);
-    head.add(caption("YOUR MESSAGE"), BorderLayout.WEST);
-    JLabel mode = label(desk.interpreter.mode(), 12, Font.BOLD, ACCENT);
+    composer.setOpaque(false);
+    composer.setBorder(new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 16, 12, 16)));
+    JPanel line = new JPanel(new BorderLayout(8, 0));
+    line.setOpaque(false);
+    line.add(wrapInput(), BorderLayout.CENTER);
+    JPanel sendBox = new JPanel(new BorderLayout());
+    sendBox.setOpaque(false);
+    sendBox.add(send, BorderLayout.SOUTH);
+    line.add(sendBox, BorderLayout.EAST);
+    line.setAlignmentX(Component.LEFT_ALIGNMENT);
+    line.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+    composer.put(line);
+    composer.gap(4);
+    JPanel foot = new JPanel(new BorderLayout(12, 0));
+    foot.setOpaque(false);
+    foot.add(buttons(manual, cancel), BorderLayout.CENTER);
+    foot.add(status, BorderLayout.SOUTH);
+    foot.setAlignmentX(Component.LEFT_ALIGNMENT);
+    foot.setMaximumSize(new Dimension(Integer.MAX_VALUE, foot.getPreferredSize().height));
+    composer.put(foot);
+
+    // The conversation and the message box share one rounded card, under the page header.
+    JPanel panel =
+        new JPanel(new BorderLayout()) {
+          @Override
+          protected void paintComponent(Graphics gr) {
+            Graphics2D g = (Graphics2D) gr.create();
+            smooth(g);
+            g.setColor(CARD);
+            g.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 20, 20);
+            g.setColor(RULE);
+            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 20, 20);
+            g.dispose();
+          }
+        };
+    panel.setOpaque(false);
+    panel.setBorder(new EmptyBorder(4, 2, 2, 2));
+    panel.setName("chat.panel");
+    panel.add(scroller, BorderLayout.CENTER);
+    panel.add(composer, BorderLayout.SOUTH);
+    Pill mode = pill(desk.interpreter.rehearsal() ? "Demo mode" : desk.interpreter.mode(), desk.interpreter.rehearsal() ? Tone.WARN : Tone.OK);
     mode.setName("chat.mode");
-    head.add(mode, BorderLayout.EAST);
-    head.setAlignmentX(Component.LEFT_ALIGNMENT);
-    head.setMaximumSize(new Dimension(Integer.MAX_VALUE, head.getPreferredSize().height));
-    composer.put(head);
-    composer.gap(6);
-    composer.put(wrapInput());
-    composer.gap(10);
-    JPanel actions = buttons(send, manual, cancel);
-    actions.setBorder(new EmptyBorder(4, 0, 4, 0));
-    composer.put(actions);
-    composer.gap(6);
-    composer.put(status);
-    add(composer, BorderLayout.SOUTH);
+    mode.setToolTipText(
+        desk.interpreter.rehearsal()
+            ? "Demo mode: replies are scripted, no AI service is used."
+            : "Messages are read by the ILMUCode assistant. Enter manually always works.");
+    JPanel frame =
+        new JPanel(new BorderLayout(0, 16)) {
+          @Override
+          public Insets getInsets() {
+            int w = getWidth();
+            int side = w < PHONE ? 12 : w < TABLET ? 24 : 32;
+            if (w > 920 + 2 * side) side = (w - 920) / 2;
+            return new Insets(w < PHONE ? 8 : 4, side, w < PHONE ? 12 : 24, side);
+          }
+        };
+    frame.setOpaque(false);
+    frame.add(Kit.pageHead("Log spending in plain words or ask about your budget", "AI assistant", mode), BorderLayout.NORTH);
+    frame.add(panel, BorderLayout.CENTER);
+    add(frame);
     welcome();
     reset();
   }
 
   private static Border inputBorder(boolean focus) {
-    int t = focus ? 2 : 1;
-    return new RoundBorder(focus ? ACCENT : RULE, 8, t, new Insets(10 - t, 13 - t, 10 - t, 13 - t));
+    float t = focus ? 1.5f : 1f;
+    return new RoundBorder(focus ? Theme.PRIMARY : Theme.OUTLINE, 12, t, new Insets(10, 13, 10, 13));
   }
 
   private JComponent wrapInput() {
@@ -125,27 +199,115 @@ final class ChatPane extends JPanel {
   // ---------------------------------------------------------------- transcript
 
   private Col bubble(String who, Color accent) {
-    boolean bad = accent == BAD;
-    Col c = new Card(bad ? Theme.BAD_BG : CARD, bad ? Theme.BAD_LINE : RULE, 14, 18);
-    c.put(label(who, 12, Font.BOLD, bad ? BAD : MUTED));
+    boolean bad = accent == BAD, mine = accent == MUTED && who.equals("You");
+    Col c =
+        new Card(
+            bad ? Theme.BAD_BG : mine ? Theme.ICE : Theme.SUBTLE,
+            bad ? Theme.BAD_LINE : mine ? Theme.ICE_LINE : Theme.SUBTLE,
+            12,
+            16);
+    c.putClientProperty("mine", mine);
+    JLabel name = label(who, 12, Font.BOLD, bad ? BAD : mine ? Theme.ICE_TEXT : MUTED);
+    if (!mine) {
+      name.setIcon(Icons.icon(bad ? Icons.ALERT : Icons.SPARK, 14, bad ? BAD : Theme.PRIMARY));
+      name.setIconTextGap(6);
+    }
+    c.put(name);
     c.gap(4);
     return c;
   }
 
+  /** Places a bubble: the student's on the right, the assistant's on the left, never full width. */
+  private static final class BubbleRow extends JPanel {
+    private final JComponent bubble;
+    private final boolean mine;
+
+    BubbleRow(JComponent bubble, boolean mine) {
+      super(null);
+      this.bubble = bubble;
+      this.mine = mine;
+      setOpaque(false);
+      add(bubble);
+      setAlignmentX(Component.LEFT_ALIGNMENT);
+    }
+
+    private int bubbleWidth(int w) {
+      int max = Math.min(w, Math.max(260, (int) (w * (mine ? 0.78 : 0.9))));
+      if (!mine) return max;
+      int natural = 0;
+      for (Component k : bubble.getComponents())
+        if (k instanceof JTextArea t) {
+          FontMetrics fm = t.getFontMetrics(t.getFont());
+          for (String line : t.getText().split("\n")) natural = Math.max(natural, fm.stringWidth(line));
+        } else if (k instanceof JLabel l) natural = Math.max(natural, l.getPreferredSize().width);
+      Insets in = bubble.getInsets();
+      return Math.min(max, Math.max(120, natural + in.left + in.right + 8));
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+      int w = getWidth() > 0 ? getWidth() : getParent() != null ? getParent().getWidth() - getParent().getInsets().left - getParent().getInsets().right : 600;
+      return new Dimension(w, measure(bubbleWidth(Math.max(200, w))));
+    }
+
+    /** Height of the bubble at width {@code bw}; laid out twice so wrapping rows know their width. */
+    private int measure(int bw) {
+      int h = 10;
+      for (int pass = 0; pass < 2; pass++) {
+        bubble.setSize(bw, h);
+        invalidateTree(bubble);
+        bubble.validate();
+        h = bubble.getPreferredSize().height;
+      }
+      return h;
+    }
+
+    @Override
+    public Dimension getMaximumSize() {
+      return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+    }
+
+    @Override
+    public void doLayout() {
+      int w = getWidth(), bw = bubbleWidth(w);
+      int h = measure(bw);
+      bubble.setBounds(mine ? w - bw : 0, 0, bw, h);
+    }
+  }
+
   private void post(JComponent c) {
-    transcript.put(c);
-    transcript.gap(10);
+    transcript.put(new BubbleRow(c, Boolean.TRUE.equals(c.getClientProperty("mine"))));
+    transcript.gap(12);
     invalidateTree(transcript);
     transcript.revalidate();
-    Timer t =
-        new Timer(
-            90,
-            e -> {
-              JScrollBar bar = scroller.getVerticalScrollBar();
-              bar.setValue(bar.getMaximum());
-            });
-    t.setRepeats(false);
-    t.start();
+    followBottom = true;
+    SwingUtilities.invokeLater(this::toBottom);
+  }
+
+  private boolean followBottom = true;
+
+  private void toBottom() {
+    JScrollBar bar = scroller.getVerticalScrollBar();
+    bar.setValue(bar.getMaximum() - bar.getVisibleAmount());
+  }
+
+  /** Example messages that work in the current mode. */
+  static String[] examples(boolean rehearsal) {
+    return rehearsal
+        ? new String[] {
+          "I spent RM 8.50 on lunch at the canteen.",
+          "Lunch and bus fare came to RM 12.",
+          "I paid RM 300 for rent.",
+          "I paid RM 28 for a bus pass."
+        }
+        : new String[] {"Log RM12 for lunch", "Summarize my expenses", "Suggest cafes in KK12 under RM10"};
+  }
+
+  /** Sends a message typed elsewhere, such as on the dashboard. If a question is open, it waits in the box. */
+  void ask(String text) {
+    input.setText(text);
+    if (send.isEnabled() && pending == null && followUp == null) send();
+    else input.requestFocusInWindow();
   }
 
   private void welcome() {
@@ -156,14 +318,7 @@ final class ChatPane extends JPanel {
                 ? "Describe an expense to review it in the scripted demo."
                 : "Ask a question, summarize your spending, or find a meal, drink or cafe on campus."));
     c.gap(10);
-    String[] examples = desk.interpreter.rehearsal() ? new String[] {
-      "I spent RM 8.50 on lunch at the canteen.",
-      "Lunch and bus fare came to RM 12.",
-      "I paid RM 300 for rent.",
-      "I paid RM 28 for a bus pass."
-    } : new String[] {
-      "Log RM12 for lunch", "Summarize my expenses", "Suggest cafes in KK12 under RM10"
-    };
+    String[] examples = examples(desk.interpreter.rehearsal());
     Btn[] prompts = new Btn[examples.length];
     for (int i = 0; i < examples.length; i++) {
       final String example = examples[i];
@@ -310,7 +465,7 @@ final class ChatPane extends JPanel {
     cancel.setEnabled(pending != null || followUp != null || retry != null);
     status.setText(
         pending == null && followUp == null
-            ? "Enter sends. Shift+Enter adds a line."
+            ? "Enter to send · Shift+Enter for a new line"
             : "Answer the question above to continue.");
   }
 
@@ -337,7 +492,8 @@ final class ChatPane extends JPanel {
 
   private void removeBusy() {
     if (busyBubble == null) return;
-    transcript.remove(busyBubble);
+    Container row = busyBubble.getParent();
+    transcript.remove(row instanceof BubbleRow ? row : busyBubble);
     busyBubble = null;
     invalidateTree(transcript);
     transcript.revalidate();
@@ -380,7 +536,7 @@ final class ChatPane extends JPanel {
     status.setText("Reading your message.");
     Col busy = bubble("Lunch Ledger", ACCENT);
     busy.setName("chat.busy");
-    busy.put(note("Reading your message."));
+    busy.put(note("Thinking…"));
     busyBubble = busy;
     post(busy);
     worker =
@@ -548,63 +704,43 @@ final class ChatPane extends JPanel {
 
   // ---------------------------------------------------------------- manual split
 
-  private static final class SplitDialog extends JDialog {
+  private static final class SplitDialog {
     private final ChatInterpreter.Split split;
     private final Input first = new Input(""), second = new Input("");
     private final Field firstF, secondF;
     private final Banner problem = new Banner(true);
     private Draft[] result;
     private final String day;
+    private final Sheet sheet;
+    private final Desk desk;
 
     SplitDialog(Desk desk, ChatInterpreter.Split split, String notice) {
-      super(desk, "Split " + rm(split.total()), true);
+      this.desk = desk;
       this.split = split;
       this.day = desk.service.today().toString();
-      getContentPane().setBackground(BG);
+      sheet = new Sheet("Split " + rm(split.total()), split.question());
+      sheet.setName("split");
       first.setName("split.first");
       second.setName("split.second");
       firstF = new Field(pretty(split.first().name()) + " (RM)", first);
       secondF = new Field(pretty(split.second().name()) + " (RM)", second);
-      Col body = new Col();
-      body.setBorder(new EmptyBorder(20, 24, 6, 24));
-      body.put(label("Split " + rm(split.total()), 20, Font.BOLD, INK));
-      body.gap(4);
-      body.put(note(split.question()));
-      body.gap(12);
       if (notice != null && !notice.isBlank()) {
-        body.put(new Banner(true, notice));
-        body.gap(12);
+        sheet.put(new Banner(true, notice));
+        sheet.gap(12);
       }
-      Grid g = grid(2, 12);
+      Grid g = adaptiveGrid(2, 180, 12);
       g.add(firstF);
       g.add(secondF);
-      body.put(g);
-      body.gap(10);
-      body.put(problem);
-      Btn ok = primary("Continue to review", this::accept);
+      sheet.put(g);
+      sheet.gap(6);
+      sheet.put(note("The two amounts must add up to " + rm(split.total()) + "."));
+      sheet.gap(10);
+      sheet.put(problem);
+      Btn ok = primary("Continue", this::accept);
       ok.setName("split.ok");
-      Btn cancel = secondary("Cancel", this::dispose);
-      JPanel south = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 12));
-      south.setBackground(CARD);
-      south.setBorder(new MatteBorder(1, 0, 0, 0, RULE));
-      south.add(cancel);
-      south.add(ok);
-      setLayout(new BorderLayout());
-      add(body);
-      add(south, BorderLayout.SOUTH);
-      getRootPane().setDefaultButton(ok);
-      getRootPane()
-          .registerKeyboardAction(
-              e -> dispose(), KeyStroke.getKeyStroke("ESCAPE"), JComponent.WHEN_IN_FOCUSED_WINDOW);
-      setSize(500, 400);
-      for (int i = 0; i < 3; i++) {
-        invalidateTree(getContentPane());
-        getContentPane().validate();
-      }
-      setSize(500, body.getPreferredSize().height + 110);
-      invalidateTree(getContentPane());
-      getContentPane().validate();
-      setLocationRelativeTo(desk);
+      Btn cancel = secondary("Cancel", sheet::close);
+      sheet.actions(cancel, ok);
+      sheet.focusFirst(first);
     }
 
     private void accept() {
@@ -636,11 +772,11 @@ final class ChatPane extends JPanel {
             new Draft(first.getText().strip(), day, "", split.first()),
             new Draft(second.getText().strip(), day, "", split.second())
           };
-      dispose();
+      sheet.close();
     }
 
     Draft[] open() {
-      setVisible(true);
+      sheet.showModal(desk);
       return result;
     }
   }

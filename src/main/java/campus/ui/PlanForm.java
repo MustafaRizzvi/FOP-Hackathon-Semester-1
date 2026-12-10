@@ -164,7 +164,7 @@ final class PlanForm {
     Col c = new Col();
     c.put(title("Commitments and commute"));
     c.gap(14);
-    Grid money = grid(2, 12);
+    Grid money = adaptiveGrid(2, 220, 12);
     money.add(allowanceF);
     money.add(rentF);
     c.put(money);

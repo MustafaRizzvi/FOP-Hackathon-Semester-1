@@ -12,16 +12,18 @@ import java.util.concurrent.ExecutionException;
 import javax.swing.*;
 import javax.swing.border.*;
 
-/** The window: a full-width top bar with pill tabs, then first-run setup or the four screens. */
+/**
+ * The window. A top bar with the brand, pill tabs for the four pages, money left and the profile;
+ * on phone-sized windows the tabs move to a bar along the bottom. First-run setup and the profile
+ * replace the pages while they are open.
+ */
 public final class Desk extends JFrame {
   static final int PLAN = 0, FINDER = 1, CHAT = 2, LEDGER = 3;
-  private static final String[] NAMES = {"Monthly plan", "Lunch finder", "Expense chat", "Month ledger"};
-  private static final String[] ASKS = {
-    "Review your monthly commitments, lunch dates and original food target.",
-    "What can I spend, and where can I eat?",
-    "Ask about your spending, find campus food and drinks, or chat.",
-    "Where the allowance went, against the original plan."
-  };
+  /** Page names, by page index. */
+  private static final String[] NAMES = {"Monthly plan", "Dashboard", "AI assistant", "Ledger"};
+  /** Order of the pages in the navigation: Dashboard first. */
+  private static final int[] ORDER = {FINDER, CHAT, LEDGER, PLAN};
+  private static final int[] ICONS = {Icons.PLAN, Icons.DASHBOARD, Icons.SPARK, Icons.LEDGER};
 
   LedgerService service;
   MealFinder.MealPlan ondeweiCart = new MealFinder.MealPlan();
@@ -35,12 +37,14 @@ public final class Desk extends JFrame {
   private final JPanel setup = new JPanel(new BorderLayout());
   private final JPanel host = new JPanel(new BorderLayout());
   private final JPanel profilePage = new JPanel(new BorderLayout());
-  private final Btn[] nav = new Btn[4];
-  private final JPanel tabs = new JPanel();
-  private final JPanel right = new JPanel();
+  private final NavItem[] nav = new NavItem[4];
+  private final NavItem[] tabs = new NavItem[4];
+  private final TopBar topBar = new TopBar();
+  private final JPanel bottomBar = new JPanel(new GridLayout(1, 4));
+  private final JLabel brandName = label("Lunch Ledger", 16, Font.BOLD, INK);
+  private final JLabel topTitle = label("", 16, Font.BOLD, INK);
   private LogoView logo;
-  private JLabel tile, title;
-  private boolean compact;
+  private Mode mode = Mode.FULL;
   private final Runnable rollover;
   private ResetHandler resetHandler;
   private Profile profile;
@@ -49,18 +53,36 @@ public final class Desk extends JFrame {
   private LocalDate displayedDay;
   private LocalDate displayedRealDay = LocalDate.now(LedgerService.KL);
   private ChatPane chat;
+  private JComponent page;
   private JPopupMenu userMenu;
 
+  /** FULL shows the brand name and the profile name; COMPACT drops both; PHONE moves the tabs down. */
+  private enum Mode {
+    FULL,
+    COMPACT,
+    PHONE
+  }
+
+  private static Mode modeFor(int w) {
+    return w >= 1120 ? Mode.FULL : w >= 700 ? Mode.COMPACT : Mode.PHONE;
+  }
+
   public Desk(LedgerService service, ChatInterpreter interpreter, boolean demo, Runnable rollover) {
-    super("Campus Lunch Budget");
+    super("Lunch Ledger");
     this.service = service;
     this.interpreter = interpreter;
     this.demo = demo;
     this.rollover = rollover;
     setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
     getContentPane().setBackground(BG);
-    setLayout(new BorderLayout());
-    add(header(), BorderLayout.NORTH);
+    buildNav();
+    buildTopBar();
+    buildBottomBar();
+    // One layout places the bars and the page from the current width, so switching between phone,
+    // compact and full widths never leaves a hidden bar holding space.
+    getContentPane().setLayout(new Shell());
+    add(topBar);
+    add(bottomBar);
 
     host.setOpaque(false);
     setup.setOpaque(false);
@@ -71,12 +93,29 @@ public final class Desk extends JFrame {
     root.add(profilePage, "profile");
     add(root);
 
-    setMinimumSize(new Dimension(940, 640));
+    for (int i = 0; i < ORDER.length; i++) {
+      final int index = ORDER[i];
+      getRootPane()
+          .getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+          .put(KeyStroke.getKeyStroke("ctrl " + (i + 1)), "page" + index);
+      getRootPane()
+          .getActionMap()
+          .put(
+              "page" + index,
+              new AbstractAction() {
+                public void actionPerformed(java.awt.event.ActionEvent e) {
+                  if (!inSetup && !editingProfile && !Sheet.openIn(getRootPane()) && nav[index].isEnabled())
+                    showPage(index);
+                }
+              });
+    }
+
+    setMinimumSize(new Dimension(360, 560));
     Rectangle screen =
         GraphicsEnvironment.isHeadless()
             ? new Rectangle(0, 0, 1366, 768)
             : GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-    setSize(Math.min(1180, screen.width - 60), Math.min(800, screen.height - 40));
+    setSize(Math.min(1320, screen.width - 60), Math.min(860, screen.height - 40));
     setLocationRelativeTo(null);
     displayedDay = service.today();
     if (service.data() != null) {
@@ -88,6 +127,7 @@ public final class Desk extends JFrame {
       setProfile(new Profile("Aina", "", "Universiti Malaya"));
       finishSetup(PLAN);
     } else showSetup();
+    applyMode();
     Timer timer = new Timer(1000, e -> tick());
     timer.start();
     addWindowListener(
@@ -99,153 +139,440 @@ public final class Desk extends JFrame {
         });
   }
 
-  // ---------------------------------------------------------------- top bar
+  // ---------------------------------------------------------------- navigation
 
-  private JComponent header() {
-    JPanel bar = new JPanel(new GridBagLayout());
-    bar.setOpaque(true);
-    bar.setBackground(CARD);
-    bar.setBorder(new CompoundBorder(new MatteBorder(0, 0, 1, 0, RULE), new EmptyBorder(0, 24, 0, 24)));
-    bar.setPreferredSize(new Dimension(100, 64));
+  /** A navigation entry: a pill tab in the top bar (solid black when current), or a bottom tab on phones. */
+  static final class NavItem extends JButton {
+    private final int icon;
+    private boolean current, hover;
+    boolean tab;
 
-    JPanel brand = new JPanel();
-    brand.setOpaque(false);
-    brand.setLayout(new BoxLayout(brand, BoxLayout.X_AXIS));
-    tile =
-        new JLabel("LL", SwingConstants.CENTER) {
+    NavItem(String text, int icon, Runnable action) {
+      super(text);
+      this.icon = icon;
+      setContentAreaFilled(false);
+      setBorderPainted(false);
+      setFocusPainted(false);
+      setOpaque(false);
+      setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+      getAccessibleContext().setAccessibleName(text);
+      addActionListener(e -> action.run());
+      addMouseListener(
+          new java.awt.event.MouseAdapter() {
+            @Override
+            public void mouseEntered(java.awt.event.MouseEvent e) {
+              hover = true;
+              repaint();
+            }
+
+            @Override
+            public void mouseExited(java.awt.event.MouseEvent e) {
+              hover = false;
+              repaint();
+            }
+          });
+    }
+
+    void setCurrent(boolean on) {
+      current = on;
+      getAccessibleContext().setAccessibleDescription(on ? "Current page" : null);
+      repaint();
+    }
+
+    boolean isCurrent() {
+      return current;
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+      if (tab) return new Dimension(60, 58);
+      FontMetrics fm = getFontMetrics(sans(14, MEDIUM));
+      return new Dimension(fm.stringWidth(getText()) + 32, 38);
+    }
+
+    @Override
+    public Dimension getMaximumSize() {
+      Dimension d = getPreferredSize();
+      return tab ? new Dimension(Integer.MAX_VALUE, d.height) : d;
+    }
+
+    @Override
+    protected void paintComponent(Graphics gr) {
+      Graphics2D g = (Graphics2D) gr.create();
+      smooth(g);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+      g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+      int w = getWidth(), h = getHeight();
+      boolean on = isEnabled();
+      if (tab) {
+        Color fg = current ? INK : on ? MUTED : Theme.DISABLED;
+        if (current) {
+          g.setColor(Theme.MINT);
+          g.fillRoundRect((w - 52) / 2, 6, 52, 28, 28, 28);
+        }
+        Icons.paint(translated(g, (w - 20) / 2, 10), icon, 20, fg);
+        g.setFont(sans(11, current ? Font.BOLD : MEDIUM));
+        FontMetrics fm = g.getFontMetrics();
+        String t = getText();
+        g.setColor(fg);
+        g.drawString(t, (w - fm.stringWidth(t)) / 2, 50);
+      } else {
+        if (current) {
+          g.setColor(Theme.PRIMARY);
+          g.fillRoundRect(0, 0, w - 1, h - 1, h, h);
+        } else if (hover && on) {
+          g.setColor(Color.WHITE);
+          g.fillRoundRect(0, 0, w - 1, h - 1, h, h);
+          g.setColor(Theme.BORDER);
+          g.drawRoundRect(0, 0, w - 1, h - 1, h, h);
+        }
+        g.setFont(sans(14, current ? Font.BOLD : MEDIUM));
+        FontMetrics fm = g.getFontMetrics();
+        g.setColor(current ? Color.WHITE : on ? Theme.TAB_TEXT : Theme.DISABLED);
+        g.drawString(getText(), (w - fm.stringWidth(getText())) / 2, (h - fm.getHeight()) / 2 + fm.getAscent());
+      }
+      if (isFocusOwner()) {
+        g.setColor(Theme.RING);
+        g.setStroke(new BasicStroke(1.5f));
+        g.drawRoundRect(1, 1, w - 3, h - 3, tab ? 12 : h - 2, tab ? 12 : h - 2);
+      }
+      g.dispose();
+    }
+
+    private static Graphics2D translated(Graphics2D g, int x, int y) {
+      Graphics2D c = (Graphics2D) g.create();
+      c.translate(x, y);
+      return c;
+    }
+  }
+
+  private void buildNav() {
+    for (int i = 0; i < ORDER.length; i++) {
+      final int index = ORDER[i];
+      nav[index] = new NavItem(NAMES[index], ICONS[index], () -> showPage(index));
+      nav[index].setName("nav." + index);
+      nav[index].setToolTipText(NAMES[index] + "  (Ctrl+" + (i + 1) + ")");
+      tabs[index] = new NavItem(NAMES[index].equals("AI assistant") ? "Assistant" : NAMES[index].equals("Monthly plan") ? "Plan" : NAMES[index], ICONS[index], () -> showPage(index));
+      tabs[index].tab = true;
+      tabs[index].setName("tab." + index);
+      tabs[index].setToolTipText(NAMES[index]);
+    }
+    logo = new LogoView();
+    logo.setName("top.logo");
+  }
+
+  private static JComponent tile(int size) {
+    JComponent tile =
+        new JComponent() {
           @Override
           protected void paintComponent(Graphics g) {
             Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setColor(Theme.BRAND);
-            g2.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+            smooth(g2);
+            int s = Math.min(getWidth(), getHeight());
+            g2.setColor(Theme.PRIMARY);
+            g2.fillRoundRect(0, 0, s, s, s / 2, s / 2);
+            // A mint coin with a ledger line: the brand mark.
+            g2.setColor(Theme.MINT);
+            double d = s * 0.5;
+            g2.fill(new java.awt.geom.Ellipse2D.Double((s - d) / 2, (s - d) / 2, d, d));
+            g2.setColor(Theme.PRIMARY);
+            g2.setStroke(new BasicStroke(Math.max(1.6f, s / 18f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g2.draw(new java.awt.geom.Line2D.Double(s * 0.4, s * 0.5, s * 0.6, s * 0.5));
             g2.dispose();
-            super.paintComponent(g);
           }
         };
-    tile.setForeground(Color.WHITE);
-    tile.setFont(sans(13, Font.BOLD));
-    tile.setPreferredSize(new Dimension(36, 36));
-    tile.setMaximumSize(new Dimension(36, 36));
-    brand.add(tile);
-    brand.add(Box.createHorizontalStrut(10));
-    title = label("Lunch Ledger", 17, Font.BOLD, INK);
-    brand.add(title);
-    brand.add(Box.createHorizontalStrut(12));
-    JComponent divider = new JComponent() {
-      @Override
-      protected void paintComponent(Graphics g) {
-        g.setColor(RULE);
-        g.fillRect(0, 0, 1, getHeight());
-      }
-    };
-    divider.setName("top.divider");
-    divider.setPreferredSize(new Dimension(1, 28));
-    divider.setMinimumSize(new Dimension(1, 28));
-    divider.setMaximumSize(new Dimension(1, 28));
-    brand.add(divider);
-    brand.add(Box.createHorizontalStrut(12));
-    logo = new LogoView();
-    brand.add(logo);
-
-    tabs.setOpaque(false);
-    tabs.setLayout(new BoxLayout(tabs, BoxLayout.X_AXIS));
-    for (int i = 0; i < nav.length; i++) {
-      final int index = i;
-      nav[i] = new Btn(NAMES[i], Kind.NAV, () -> showPage(index));
-      nav[i].setToolTipText(NAMES[i] + "  (Ctrl+" + (i + 1) + ")");
-      nav[i].setName("nav." + i);
-      if (i > 0) tabs.add(Box.createHorizontalStrut(2));
-      tabs.add(nav[i]);
-      getRootPane()
-          .getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
-          .put(KeyStroke.getKeyStroke("ctrl " + (i + 1)), "page" + i);
-      getRootPane()
-          .getActionMap()
-          .put(
-              "page" + i,
-              new AbstractAction() {
-                public void actionPerformed(java.awt.event.ActionEvent e) {
-                  if (!inSetup && nav[index].isEnabled()) showPage(index);
-                }
-              });
-    }
-
-    right.setOpaque(false);
-    right.setLayout(new BoxLayout(right, BoxLayout.X_AXIS));
-
-    GridBagConstraints g = new GridBagConstraints();
-    g.gridy = 0;
-    g.fill = GridBagConstraints.NONE;
-    g.weightx = 1;
-    g.anchor = GridBagConstraints.WEST;
-    bar.add(brand, g);
-    g.weightx = 0;
-    g.anchor = GridBagConstraints.CENTER;
-    bar.add(tabs, g);
-    g.weightx = 1;
-    g.anchor = GridBagConstraints.EAST;
-    bar.add(right, g);
-    bar.addComponentListener(
-        new java.awt.event.ComponentAdapter() {
-          @Override
-          public void componentResized(java.awt.event.ComponentEvent e) {
-            boolean tight = bar.getWidth() < 1100;
-            if (tight == compact) return;
-            compact = tight;
-            for (Btn b : nav) b.putClientProperty("compact", tight);
-            title.setFont(sans(tight ? 16 : 17, Font.BOLD));
-            Dimension t = new Dimension(tight ? 32 : 36, tight ? 32 : 36);
-            tile.setPreferredSize(t);
-            tile.setMaximumSize(t);
-            bar.setBorder(
-                new CompoundBorder(new MatteBorder(0, 0, 1, 0, RULE), new EmptyBorder(0, tight ? 16 : 24, 0, tight ? 16 : 24)));
-            for (Component c : right.getComponents()) if (c instanceof Btn b) b.putClientProperty("tight", tight);
-            bar.revalidate();
-          }
-        });
-    return bar;
+    Dimension d = new Dimension(size, size);
+    tile.setPreferredSize(d);
+    tile.setMaximumSize(d);
+    tile.setMinimumSize(d);
+    tile.setName("top.tile");
+    tile.setToolTipText("Lunch Ledger");
+    return tile;
   }
 
-  /** Rebuilds the right side of the bar: the live food budget and the profile chip. */
+  /**
+   * The top bar: brand on the left, the page pills in the middle, money left and the profile on the
+   * right. When space runs short it drops the money pill first, then centring.
+   */
+  final class TopBar extends JPanel {
+    final JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+    final JPanel pills = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 0));
+    final JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+    JComponent status;
+
+    TopBar() {
+      super(null);
+      setOpaque(true);
+      setBackground(BG);
+      setName("topbar");
+      for (JPanel p : new JPanel[] {left, pills, right}) {
+        p.setOpaque(false);
+        add(p);
+      }
+      pills.setName("top.pills");
+    }
+
+    private int pad() {
+      return getWidth() < 700 ? 16 : 28;
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+      return new Dimension(10, mode == Mode.PHONE ? 60 : 76);
+    }
+
+    @Override
+    public void doLayout() {
+      int w = getWidth(), h = getHeight(), pad = pad();
+      if (status != null) status.setVisible(true);
+      Dimension l = left.getPreferredSize(), p = pills.getPreferredSize();
+      Dimension r = right.getPreferredSize();
+      boolean showPills = pills.getComponentCount() > 0;
+      int needed = l.width + (showPills ? p.width + 32 : 0) + r.width + 2 * pad;
+      if (needed > w && status != null && mode != Mode.PHONE) {
+        status.setVisible(false);
+        r = right.getPreferredSize();
+      }
+      left.setBounds(pad, (h - l.height) / 2, l.width, l.height);
+      right.setBounds(w - pad - r.width, (h - r.height) / 2, r.width, r.height);
+      if (showPills) {
+        int x = (w - p.width) / 2;
+        int minX = pad + l.width + 16, maxX = w - pad - r.width - 16 - p.width;
+        if (x < minX) x = minX;
+        if (x > maxX) x = Math.max(minX, maxX);
+        pills.setBounds(x, (h - p.height) / 2, p.width, p.height);
+      } else pills.setBounds(0, 0, 0, 0);
+    }
+  }
+
+  private void buildTopBar() {
+    topTitle.setName("top.title");
+    brandName.setName("top.brand");
+  }
+
+  private void buildBottomBar() {
+    bottomBar.setOpaque(true);
+    bottomBar.setBackground(CARD);
+    bottomBar.setName("bottombar");
+    bottomBar.setBorder(new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(2, 6, 4, 6)));
+    for (int index : ORDER) bottomBar.add(tabs[index]);
+  }
+
+  /** Places the top bar, the page and (on phones) the bottom tabs from the current width. */
+  private final class Shell implements LayoutManager {
+    public void addLayoutComponent(String name, Component comp) {}
+
+    public void removeLayoutComponent(Component comp) {}
+
+    public Dimension preferredLayoutSize(Container parent) {
+      return parent.getSize();
+    }
+
+    public Dimension minimumLayoutSize(Container parent) {
+      return new Dimension(320, 480);
+    }
+
+    public void layoutContainer(Container parent) {
+      int w = parent.getWidth(), h = parent.getHeight();
+      Mode next = modeFor(w);
+      if (next != mode) {
+        mode = next;
+        refreshHeader();
+      }
+      boolean tabsShown = mode == Mode.PHONE && !inSetup && !editingProfile;
+      if (bottomBar.isVisible() != tabsShown) bottomBar.setVisible(tabsShown);
+      int th = topBar.getPreferredSize().height;
+      int bh = tabsShown ? bottomBar.getPreferredSize().height : 0;
+      topBar.setBounds(0, 0, w, th);
+      bottomBar.setBounds(0, h - bh, w, bh);
+      root.setBounds(0, th, w, Math.max(0, h - th - bh));
+    }
+  }
+
+  /** Re-reads the width and lays the shell out again. */
+  private void applyMode() {
+    int w = getContentPane().getWidth();
+    if (w <= 0) w = getWidth();
+    Mode next = modeFor(w);
+    if (next != mode) mode = next;
+    refreshHeader();
+    getContentPane().revalidate();
+    getContentPane().repaint();
+  }
+
+  boolean phone() {
+    return mode == Mode.PHONE;
+  }
+
+  /** Rebuilds the top bar for the current width: brand, page pills, money left and the profile chip. */
   void refreshHeader() {
-    right.removeAll();
-    boolean show = !inSetup;
-    tabs.setVisible(show);
-    if (show && service.data() != null) {
+    boolean pagesShown = !inSetup && !editingProfile;
+    topBar.left.removeAll();
+    topBar.pills.removeAll();
+    topBar.right.removeAll();
+    topBar.status = null;
+    topBar.left.add(tile(mode == Mode.PHONE ? 34 : 38));
+    if (mode == Mode.PHONE && pagesShown) {
+      topTitle.setText(NAMES[current]);
+      topBar.left.add(topTitle);
+    } else if (mode == Mode.FULL || !pagesShown) {
+      Col words = new Col();
+      words.put(brandName);
+      JLabel sub = label(editingProfile ? "Profile and plan" : "Student budget planner", 12, MUTED);
+      words.put(sub);
+      topBar.left.add(words);
+      if (mode == Mode.FULL && logo != null && pagesShown) {
+        JComponent bar = new JComponent() {
+          @Override
+          protected void paintComponent(Graphics g) {
+            g.setColor(RULE);
+            g.fillRect(0, 4, 1, getHeight() - 8);
+          }
+        };
+        bar.setPreferredSize(new Dimension(1, 30));
+        bar.setName("top.divider");
+        topBar.left.add(bar);
+        topBar.left.add(logo);
+      }
+    }
+    if (pagesShown && mode != Mode.PHONE) for (int index : ORDER) topBar.pills.add(nav[index]);
+    if (pagesShown && service.data() != null) {
       BudgetService.Budget b = service.budget();
-      Pill status =
-          b.deficit() > 0
-              ? pill("Deficit " + rm(b.deficit()), Tone.BAD)
-              : pill(rm(b.available()) + " left", b.available() > 0 ? Tone.OK : Tone.NEUTRAL);
+      String text = b.deficit() > 0 ? "Deficit " + rm(b.deficit()) : rm(b.available()) + " left";
+      Tone tone = b.deficit() > 0 ? Tone.BAD : b.available() > 0 ? Tone.OK : Tone.NEUTRAL;
+      Pill status = pill(text, tone);
       status.setName("top.status");
       status.setToolTipText("Money left for food this month");
-      right.add(status);
-      right.add(Box.createHorizontalStrut(10));
+      topBar.right.add(status);
+      topBar.status = status;
     }
-    if (show && profile != null) {
+    if (!inSetup && profile != null) {
       String first = profile.name().strip().split("\\s+")[0];
-      Btn user = new Btn(first.substring(0, 1).toUpperCase() + "  ·  " + first, Kind.SECONDARY, null);
+      UserChip user = new UserChip(profile, mode == Mode.FULL);
       user.setName("top.user");
-      user.putClientProperty("tight", compact);
       user.setToolTipText("Profile and reset");
       user.getAccessibleContext().setAccessibleName("Profile menu for " + first);
       user.setEnabled(!editingProfile);
       user.addActionListener(e -> openUserMenu(user));
-      right.add(user);
+      topBar.right.add(user);
     }
-    right.revalidate();
-    right.repaint();
+    invalidateTree(topBar);
+    topBar.revalidate();
+    topBar.repaint();
+  }
+
+  /** The avatar with initials, and on wide layouts the name and campus beside it. */
+  static final class UserChip extends JButton {
+    private final Profile who;
+    private final boolean full;
+    private boolean hover;
+
+    UserChip(Profile who, boolean full) {
+      super(who.name());
+      this.who = who;
+      this.full = full;
+      setContentAreaFilled(false);
+      setBorderPainted(false);
+      setFocusPainted(false);
+      setOpaque(false);
+      setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+      addMouseListener(
+          new java.awt.event.MouseAdapter() {
+            @Override
+            public void mouseEntered(java.awt.event.MouseEvent e) {
+              hover = true;
+              repaint();
+            }
+
+            @Override
+            public void mouseExited(java.awt.event.MouseEvent e) {
+              hover = false;
+              repaint();
+            }
+          });
+    }
+
+    static String initials(String name) {
+      String[] parts = name.strip().split("\\s+");
+      String a = parts[0].isEmpty() ? "?" : parts[0].substring(0, 1);
+      String b = parts.length > 1 && !parts[parts.length - 1].isEmpty() ? parts[parts.length - 1].substring(0, 1) : "";
+      return (a + b).toUpperCase(java.util.Locale.ENGLISH);
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+      return full ? new Dimension(Math.min(240, 84 + Math.max(getFontMetrics(sans(14, Font.BOLD)).stringWidth(who.name()), getFontMetrics(sans(12, Font.PLAIN)).stringWidth(who.campus()))), 48) : new Dimension(44, 44);
+    }
+
+    @Override
+    public Dimension getMaximumSize() {
+      return getPreferredSize();
+    }
+
+    @Override
+    protected void paintComponent(Graphics gr) {
+      Graphics2D g = (Graphics2D) gr.create();
+      smooth(g);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+      int w = getWidth(), h = getHeight();
+      if (full && hover && isEnabled()) {
+        g.setColor(Color.WHITE);
+        g.fillRoundRect(0, 0, w - 1, h - 1, h, h);
+      }
+      int d = 38, x = full ? 5 : (w - d) / 2, y = (h - d) / 2;
+      g.setColor(isEnabled() ? Theme.MINT : Theme.SUBTLE);
+      g.fillOval(x, y, d, d);
+      g.setColor(isEnabled() ? INK : Theme.DISABLED);
+      g.setFont(sans(13, Font.BOLD));
+      FontMetrics fm = g.getFontMetrics();
+      String in = initials(who.name());
+      g.drawString(in, x + (d - fm.stringWidth(in)) / 2, y + (d - fm.getHeight()) / 2 + fm.getAscent());
+      if (!full && hover && isEnabled()) {
+        g.setColor(Theme.OUTLINE);
+        g.drawOval(x, y, d - 1, d - 1);
+      }
+      if (full) {
+        int tx = x + d + 10;
+        g.setFont(sans(14, Font.BOLD));
+        g.setColor(isEnabled() ? INK : Theme.DISABLED);
+        FontMetrics f1 = g.getFontMetrics();
+        String name = fit(who.name(), f1, w - tx - 28);
+        String sub = who.campus().isBlank() ? "View profile" : who.campus();
+        g.drawString(name, tx, h / 2 - 2);
+        g.setFont(sans(12, Font.PLAIN));
+        FontMetrics f2 = g.getFontMetrics();
+        g.setColor(MUTED);
+        g.drawString(fit(sub, f2, w - tx - 28), tx, h / 2 + f2.getAscent());
+        Graphics2D c = (Graphics2D) g.create();
+        c.translate(w - 24, (h - 16) / 2);
+        Icons.paint(c, Icons.CHEVRON, 16, MUTED);
+        c.dispose();
+      }
+      if (isFocusOwner()) {
+        g.setColor(Theme.RING);
+        g.setStroke(new BasicStroke(1.5f));
+        if (full) g.drawRoundRect(1, 1, w - 3, h - 3, h - 2, h - 2);
+        else g.drawOval(x - 2, y - 2, d + 3, d + 3);
+      }
+      g.dispose();
+    }
+
+    private static String fit(String s, FontMetrics fm, int max) {
+      if (fm.stringWidth(s) <= max) return s;
+      while (s.length() > 1 && fm.stringWidth(s + "…") > max) s = s.substring(0, s.length() - 1);
+      return s + "…";
+    }
   }
 
   private void openUserMenu(Component anchor) {
     JPopupMenu m = new JPopupMenu();
-    JMenuItem who = new JMenuItem("Profile");
+    JMenuItem who = new JMenuItem("Edit profile and plan", Icons.icon(Icons.USER, 18, MUTED));
     who.setName("top.profile");
     who.addActionListener(e -> showProfile());
     m.add(who);
     m.addSeparator();
-    JMenuItem reset = new JMenuItem("Reset and Restart");
+    JMenuItem reset = new JMenuItem("Reset and start over", Icons.icon(Icons.RESET, 18, BAD));
+    reset.setForeground(BAD);
     reset.setName("top.reset");
     reset.addActionListener(e -> confirmReset());
     m.add(reset);
@@ -257,14 +584,19 @@ public final class Desk extends JFrame {
     return userMenu;
   }
 
+  void openProfile() {
+    showProfile();
+  }
+
   private void showProfile() {
     editingProfile = true;
     profilePage.add(new OnboardingPane(this, true));
     cards.show(root, "profile");
-    for (Btn button : nav) {
+    for (NavItem button : nav) {
       button.setEnabled(false);
       button.setCurrent(false);
     }
+    applyMode();
     refreshHeader();
   }
 
@@ -295,11 +627,11 @@ public final class Desk extends JFrame {
     if (resetting) return;
     if (!Dialogs.confirmDestructive(
         this,
-        "Reset and restart?",
-        "This permanently deletes your saved profile and preferences, every saved monthly plan, "
-            + "all receipts and their revision history in this data folder, your current Ondewei cart, "
-            + "and your current expense chat session. The app will return to onboarding.",
-        "Reset & Restart",
+        "Reset and start over?",
+        "This permanently deletes your profile, every saved monthly plan, all receipts and their"
+            + " history, your cart and this chat. You will go back to the welcome steps. This cannot"
+            + " be undone.",
+        "Delete everything",
         "Cancel")) return;
     runReset();
   }
@@ -342,6 +674,7 @@ public final class Desk extends JFrame {
     setup.removeAll();
     setup.add(new OnboardingPane(this));
     cards.show(root, "setup");
+    applyMode();
     refreshHeader();
     setup.revalidate();
     setup.repaint();
@@ -358,6 +691,7 @@ public final class Desk extends JFrame {
     cards.show(root, "main");
     setup.removeAll();
     showPage(page);
+    applyMode();
   }
 
   void showMainWithPlanForm() {
@@ -397,8 +731,11 @@ public final class Desk extends JFrame {
   void showPage(int index) {
     current = index;
     for (int i = 0; i < nav.length; i++) {
-      nav[i].setEnabled(i == PLAN || service.data() != null);
+      boolean enabled = i == PLAN || service.data() != null;
+      nav[i].setEnabled(enabled);
       nav[i].setCurrent(i == index);
+      tabs[i].setEnabled(enabled);
+      tabs[i].setCurrent(i == index);
     }
     refreshHeader();
     JComponent pane =
@@ -411,18 +748,29 @@ public final class Desk extends JFrame {
           }
           default -> new LedgerPane(this);
         };
-    Col hero = new Col();
-    hero.setBorder(new EmptyBorder(26, 32, 16, 32));
-    JLabel h = label(NAMES[index], 28, Font.BOLD, INK);
-    h.getAccessibleContext().setAccessibleName(NAMES[index]);
-    hero.put(h);
-    hero.gap(4);
-    hero.put(label(ASKS[index], 15, MUTED));
+    page = pane;
     host.removeAll();
-    host.add(hero, BorderLayout.NORTH);
     host.add(pane, BorderLayout.CENTER);
+    topTitle.setText(NAMES[index]);
+    refreshHeader();
     host.revalidate();
     host.repaint();
+  }
+
+  /** Opens the AI assistant and sends {@code text} there. */
+  void askAssistant(String text) {
+    showPage(CHAT);
+    if (chat != null) SwingUtilities.invokeLater(() -> chat.ask(text));
+  }
+
+  /** The page name, for page headers. */
+  static String pageName(int index) {
+    return NAMES[index];
+  }
+
+  /** Refreshes the cart summary on the dashboard after the cart changes elsewhere. */
+  void refreshCart() {
+    if (page instanceof FinderPane f) f.refreshCart();
   }
 
   void refreshAfterChatWrite() {

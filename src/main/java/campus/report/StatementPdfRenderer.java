@@ -1,12 +1,13 @@
 package campus.report;
 
 import campus.model.Category;
-import campus.model.Expense;
 import campus.model.Money;
 import campus.model.Plan;
 import campus.service.LedgerService;
 import campus.service.MonthlyStatement;
 import campus.service.SpendingSummary;
+import campus.ui.Theme;
+import java.awt.Color;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -19,7 +20,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -32,7 +33,19 @@ public final class StatementPdfRenderer {
   private static final double PAGE_WIDTH = 595.0;
   private static final double PAGE_HEIGHT = 842.0;
   private static final double LEFT = 42.0;
-  private static final double RIGHT = 553.0;
+  private static final double RIGHT = PAGE_WIDTH - LEFT;
+  private static final double PAGE_BOTTOM = 785;
+  private static final double CONTINUATION_TOP = 86;
+  private static final double CONTENT_WIDTH = RIGHT - LEFT;
+  private static final double GAP = 13;
+  private static final double CARD_WIDTH = (CONTENT_WIDTH - GAP) / 2;
+  private static final double ID_X = LEFT + 83;
+  private static final double DESCRIPTION_X = LEFT + 151;
+  private static final double AMOUNT_X = RIGHT - 10;
+  private static final double TABLE_HEADER = 36;
+  private static final double ROW_PADDING = 8;
+  private static final double ROW_LEADING = 13;
+  private static final double SUBTOTAL_HEIGHT = 20;
   private static final Charset WIN_1252 = Charset.forName("windows-1252");
 
   private final Clock clock;
@@ -119,24 +132,16 @@ public final class StatementPdfRenderer {
 
   private final class Report {
     private final MonthlyStatement statement;
-    private final MonthlyStatement.Line[] lines;
-    private final Totals totals;
+    private final int receiptCount;
     private final String period;
-    private StringBuilder[] pages = new StringBuilder[2];
-    private int pageCount;
+    private final List<StringBuilder> pages = new ArrayList<>();
     private double y;
 
     Report(MonthlyStatement statement) {
       this.statement = statement;
       int count = 0;
       for (Category c : Category.values()) count += statement.group(c).count();
-      lines = new MonthlyStatement.Line[count];
-      int fill = 0;
-      for (Category c : Category.values()) {
-        MonthlyStatement.Group group = statement.group(c);
-        for (int i = 0; i < group.count(); i++) lines[fill++] = group.line(i);
-      }
-      totals = new Totals(statement);
+      receiptCount = count;
       YearMonth month = statement.month;
       String name = month.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH);
       // A completed-month report states the full month; anything earlier is month to date.
@@ -148,234 +153,281 @@ public final class StatementPdfRenderer {
     }
 
     void build(String summary, List<SpendingSummary.Flag> flags) {
-      newPage(false, null);
+      newPage(false);
       drawHeader();
       drawOverview();
-      drawCategoryChart();
-      drawWeeklyChart();
+      drawCharts();
+      drawSummary(summary);
       drawReceipts();
       if (!flags.isEmpty()) drawFlags(flags);
-      drawSummary(summary);
     }
 
     private void drawHeader() {
-      fill(LEFT, 37, RIGHT - LEFT, 5, 0.16, 0.35, 0.26);
-      text(LEFT, 56, 23, true, "Lunch Ledger", 0.12, 0.21, 0.16);
-      text(LEFT, 83, 12, true, "Monthly receipt statement", 0.23, 0.31, 0.27);
-      text(LEFT, 104, 10, false, "Universiti Malaya student ledger", 0.31, 0.35, 0.32);
-      text(RIGHT, 104, 10, true, period, 0.16, 0.29, 0.21, true);
-      line(LEFT, 116, RIGHT, 116, 0.78, 0.82, 0.79, 0.7);
-      y = 134;
+      fill(LEFT, 37, 18, 4, Theme.MINT);
+      text(LEFT + 26, 34, 10, true, "Lunch Ledger", Theme.TEXT);
+      text(LEFT, 51, 27, true, "Monthly receipt statement", Theme.TEXT);
+      text(LEFT, 87, 10, true, period, Theme.TEXT);
+      rightText(RIGHT, 87, 9, false, "Universiti Malaya student ledger", Theme.MUTED);
+      y = 109;
     }
 
     private void drawOverview() {
-      section("Statement overview");
-      text(LEFT, y, 10, false, "Receipts", 0.37, 0.42, 0.39);
-      text(LEFT + 100, y, 12, true, Integer.toString(totals.receiptCount), 0.12, 0.21, 0.16);
-      text(LEFT + 190, y, 10, false, "Recorded spending", 0.37, 0.42, 0.39);
-      text(RIGHT, y, 12, true, Money.rm(totals.total), 0.12, 0.21, 0.16, true);
-      y += 20;
+      long remaining = statement.plan.allowance - statement.totalSen;
+      metric(LEFT, "Total spending", statement.totalSen, Theme.SURFACE);
+      metric(LEFT + CARD_WIDTH + GAP, remaining < 0 ? "Over allowance" : "Remaining allowance",
+          Math.abs(remaining), remaining < 0 ? Theme.BAD_BG : Theme.ICE);
+      y += 69;
       text(LEFT, y, 9, false, "Plan allowance " + Money.rm(statement.plan.allowance)
           + "   |   Rent " + Money.rm(statement.plan.rent)
-          + "   |   Transport " + Money.rm(statement.plan.commute),
-          0.37, 0.42, 0.39);
-      y += 25;
+          + "   |   Transport " + Money.rm(statement.plan.commute), Theme.MUTED);
+      rightText(RIGHT, y, 9, false, receiptCount + (receiptCount == 1 ? " receipt" : " receipts"),
+          Theme.MUTED);
+      y += 21;
     }
 
-    private void drawCategoryChart() {
-      section("Spending by category");
-      long maximum = 0;
-      for (int i = 0; i < totals.categoryCount; i++)
-        maximum = Math.max(maximum, totals.categories[i]);
-      double barStart = LEFT + 118;
-      double maxBar = RIGHT - barStart - 101;
-      for (int i = 0; i < totals.categoryCount; i++) {
-        double top = y;
-        text(LEFT, top + 10, 9, false, categoryName(totals.categoryList[i]), 0.27, 0.33, 0.29);
-        double width = maximum == 0 ? 0 : maxBar * totals.categories[i] / maximum;
-        fill(barStart, top + 2, maxBar, 9, 0.92, 0.94, 0.92);
-        if (width > 0) fill(barStart, top + 2, width, 9, 0.26, 0.48, 0.36);
-        text(RIGHT, top + 10, 9, true, Money.rm(totals.categories[i]),
-            0.12, 0.21, 0.16, true);
-        y += 17;
-      }
-      y += 8;
+    private void metric(double x, String label, long amount, Color background) {
+      card(x, y, CARD_WIDTH, 59, background);
+      text(x + 14, y + 9, 10, true, label, Theme.TAB_TEXT);
+      text(x + 14, y + 24, 23, true, Money.rm(amount), Theme.TEXT);
     }
 
-    private void drawWeeklyChart() {
-      section("Weekly spending");
-      long maximum = 0;
-      for (int i = 0; i < totals.weekCount; i++) maximum = Math.max(maximum, totals.weeks[i]);
-      double barStart = LEFT + 118;
-      double maxBar = RIGHT - barStart - 101;
-      for (int i = 0; i < totals.weekCount; i++) {
-        double top = y;
-        String label = "Week " + (i + 1) + "  (" + statement.week(i).start().getDayOfMonth()
-            + "-" + statement.week(i).end().getDayOfMonth() + ")";
-        text(LEFT, top + 10, 9, false, label, 0.27, 0.33, 0.29);
-        double width = maximum == 0 ? 0 : maxBar * totals.weeks[i] / maximum;
-        fill(barStart, top + 2, maxBar, 9, 0.92, 0.94, 0.92);
-        if (width > 0) fill(barStart, top + 2, width, 9, 0.36, 0.48, 0.66);
-        text(RIGHT, top + 10, 9, true, Money.rm(totals.weeks[i]),
-            0.12, 0.21, 0.16, true);
-        y += 17;
+    private void drawCharts() {
+      Category[] categories = Category.values();
+      int weekCount = statement.weekCount();
+      double height = 38 + Math.max(categories.length, weekCount) * 18;
+      chartCard(LEFT, height, "Spending by category");
+      double weeklyX = LEFT + CARD_WIDTH + GAP;
+      chartCard(weeklyX, height, "Weekly spending");
+
+      long maxCategory = 0;
+      for (Category category : categories)
+        maxCategory = Math.max(maxCategory, statement.group(category).totalSen);
+      for (Category category : categories) {
+        chartRow(LEFT, category.ordinal(), categoryName(category), statement.group(category).totalSen,
+            maxCategory, categoryColor(category));
       }
-      y += 10;
+
+      long maxWeek = 0;
+      for (int i = 0; i < weekCount; i++) maxWeek = Math.max(maxWeek, statement.week(i).totalSen());
+      for (int i = 0; i < weekCount; i++) {
+        MonthlyStatement.Week week = statement.week(i);
+        String label = "Week " + (i + 1) + "  |  " + week.start().getDayOfMonth()
+            + "-" + week.end().getDayOfMonth();
+        chartRow(weeklyX, i, label, week.totalSen(), maxWeek, Theme.MINT);
+      }
+      y += height + 13;
+    }
+
+    private void chartCard(double x, double height, String title) {
+      card(x, y, CARD_WIDTH, height, Theme.SURFACE);
+      text(x + 14, y + 10, 12, true, title, Theme.TEXT);
+      rightText(x + CARD_WIDTH - 14, y + 12, 8, true, "RM", Theme.MUTED);
+      line(x + 14, y + 29, x + CARD_WIDTH - 14, y + 29, Theme.BORDER);
+    }
+
+    private void chartRow(double x, int index, String label, long amount, long maximum,
+        Color color) {
+      double top = y + 36 + index * 18;
+      double barStart = x + 94;
+      double valueRight = x + CARD_WIDTH - 14;
+      double barWidth = valueRight - barStart - width(Money.rm(maximum), 9, true) - 10;
+      text(x + 14, top, 9, false, label, Theme.TAB_TEXT);
+      fill(barStart, top + 3, barWidth, 6, Theme.TRACK);
+      if (amount > 0) fill(barStart, top + 3, barWidth * amount / maximum, 6, color);
+      rightText(valueRight, top, 9, true, Money.rm(amount), Theme.TEXT);
     }
 
     private void drawReceipts() {
+      // Keep the section heading with the first table or the empty-state message.
+      ensureSpace(receiptCount == 0 ? 48 : 28 + TABLE_HEADER + ROW_PADDING + ROW_LEADING + SUBTOTAL_HEIGHT);
       section("Itemised receipts");
-      if (lines.length == 0) {
-        ensureSpace(28, null);
-        text(LEFT, y + 10, 9, false, "No receipts recorded in this period.",
-            0.37, 0.42, 0.39);
-        y += 23;
+      if (receiptCount == 0) {
+        text(LEFT, y, 10, false, "No receipts recorded in this period.", Theme.MUTED);
+        y += 22;
         return;
       }
-      for (int c = 0; c < totals.categoryCount; c++) {
-        Category category = totals.categoryList[c];
+      for (Category category : Category.values()) {
         MonthlyStatement.Group group = statement.group(category);
         if (group.count() == 0) continue;
-        ensureSpace(66, null);
+        ensureSpace(TABLE_HEADER + ROW_PADDING + ROW_LEADING
+            + (group.count() == 1 ? SUBTOTAL_HEIGHT : 0));
         drawCategoryTableHeader(category, false);
-        long subtotal = 0;
         for (int i = 0; i < group.count(); i++) {
-          MonthlyStatement.Line receipt = group.line(i);
-          Wrapped wrapped = wrap(clean(receipt.description()), 47);
-          double height = wrapped.count * 13 + 7;
-          if (y + height + 27 > PAGE_HEIGHT - 48) {
-            newPage(true, null);
-            drawCategoryTableHeader(category, true);
-          }
-          text(LEFT, y + 10, 8.5, false, receipt.date().toString(), 0.27, 0.33, 0.29);
-          text(LEFT + 77, y + 10, 8.5, false, clean(receipt.id()), 0.27, 0.33, 0.29);
-          for (int line = 0; line < wrapped.count; line++)
-            text(LEFT + 126, y + 10 + line * 13, 8.5, false, wrapped.lines[line],
-                0.18, 0.23, 0.19);
-          text(RIGHT, y + 10, 8.5, true, Money.rm(receipt.amountSen()),
-              0.12, 0.21, 0.16, true);
-          y += height;
-          line(LEFT, y, RIGHT, y, 0.9, 0.91, 0.9, 0.4);
-          subtotal = Math.addExact(subtotal, receipt.amountSen());
+          drawReceipt(group.line(i), i % 2 != 0, i == 0, i == group.count() - 1);
         }
-        if (y + 21 > PAGE_HEIGHT - 48) {
-          newPage(true, null);
-          drawCategoryTableHeader(category, true);
+        fill(LEFT, y, CONTENT_WIDTH, SUBTOTAL_HEIGHT, Theme.CANVAS);
+        text(DESCRIPTION_X, y + 6, 9, true, categoryName(category) + " subtotal", Theme.TEXT);
+        rightText(AMOUNT_X, y + 6, 9, true, Money.rm(group.totalSen), Theme.TEXT);
+        y += SUBTOTAL_HEIGHT + 7;
+      }
+    }
+
+    private void drawReceipt(MonthlyStatement.Line receipt, boolean shaded, boolean first, boolean last) {
+      List<String> description = wrap(receipt.description(), AMOUNT_X - DESCRIPTION_X - 94, 9);
+      List<String> id = wrap(receipt.id(), DESCRIPTION_X - ID_X - 8, 9);
+      int rows = Math.max(description.size(), id.size());
+      double subtotalSpace = last ? SUBTOTAL_HEIGHT : 0;
+      double height = ROW_PADDING + rows * ROW_LEADING + subtotalSpace;
+      double freshSpace = PAGE_BOTTOM - CONTINUATION_TOP - TABLE_HEADER;
+      if (!first && y + height > PAGE_BOTTOM && height <= freshSpace) {
+        newPage(true);
+        drawCategoryTableHeader(receipt.category(), true);
+      }
+      for (int start = 0; start < rows; ) {
+        int capacity = (int) Math.floor((PAGE_BOTTOM - y - ROW_PADDING - subtotalSpace) / ROW_LEADING);
+        if (capacity < 1) {
+          newPage(true);
+          drawCategoryTableHeader(receipt.category(), true);
+          continue;
         }
-        fill(LEFT, y + 1, RIGHT - LEFT, 19, 0.94, 0.95, 0.94);
-        text(LEFT + 126, y + 14, 8.5, true, categoryName(category) + " subtotal",
-            0.15, 0.23, 0.17);
-        text(RIGHT, y + 14, 8.5, true, Money.rm(subtotal), 0.12, 0.21, 0.16, true);
-        y += 28;
+        int end = Math.min(rows, start + capacity);
+        double chunkHeight = ROW_PADDING + (end - start) * ROW_LEADING;
+        if (shaded) fill(LEFT, y, CONTENT_WIDTH, chunkHeight, Theme.CANVAS);
+        if (start == 0) {
+          text(LEFT + 10, y + 5, 9, false, receipt.date().toString(), Theme.TAB_TEXT);
+          rightText(AMOUNT_X, y + 5, 9, true, Money.rm(receipt.amountSen()), Theme.TEXT);
+        }
+        for (int i = start; i < end; i++) {
+          double top = y + 5 + (i - start) * ROW_LEADING;
+          if (i < id.size()) text(ID_X, top, 9, false, id.get(i), Theme.TAB_TEXT);
+          if (i < description.size())
+            text(DESCRIPTION_X, top, 9, false, description.get(i), Theme.TEXT);
+        }
+        y += chunkHeight;
+        line(LEFT, y, RIGHT, y, Theme.BORDER);
+        start = end;
       }
     }
 
     private void drawCategoryTableHeader(Category category, boolean continued) {
-      String title = categoryName(category) + (continued ? " (continued)" : "");
-      text(LEFT, y + 11, 10, true, title, 0.12, 0.21, 0.16);
-      y += 23;
-      fill(LEFT, y, RIGHT - LEFT, 18, 0.88, 0.91, 0.88);
-      text(LEFT + 3, y + 12, 7.8, true, "DATE", 0.22, 0.28, 0.23);
-      text(LEFT + 77, y + 12, 7.8, true, "RECEIPT", 0.22, 0.28, 0.23);
-      text(LEFT + 126, y + 12, 7.8, true, "DESCRIPTION", 0.22, 0.28, 0.23);
-      text(RIGHT - 3, y + 12, 7.8, true, "AMOUNT", 0.22, 0.28, 0.23, true);
-      y += 21;
+      fill(LEFT, y + 3, 4, 10, categoryColor(category));
+      text(LEFT + 10, y + 1, 10, true,
+          categoryName(category) + (continued ? " (continued)" : ""), Theme.TEXT);
+      fill(LEFT, y + 18, CONTENT_WIDTH, 17, Theme.CANVAS);
+      text(LEFT + 10, y + 22, 8, true, "DATE", Theme.TAB_TEXT);
+      text(ID_X, y + 22, 8, true, "RECEIPT", Theme.TAB_TEXT);
+      text(DESCRIPTION_X, y + 22, 8, true, "DESCRIPTION", Theme.TAB_TEXT);
+      rightText(AMOUNT_X, y + 22, 8, true, "AMOUNT", Theme.TAB_TEXT);
+      y += TABLE_HEADER;
     }
 
     private void drawFlags(List<SpendingSummary.Flag> flags) {
-      ensureSpace(76, null);
+      ensureSpace(62);
       section("Purchases for review");
-      drawParagraph(SpendingSummary.rule());
+      drawParagraph(SpendingSummary.rule(), "Purchases for review");
       for (var flag : flags) {
         var receipt = flag.receipt();
-        ensureSpace(30, null);
         drawParagraph(receipt.date() + " | " + receipt.id() + " | " + categoryName(receipt.category())
             + " | " + Money.rm(receipt.amountSen()) + " vs. " + flag.medianRm()
-            + " median (" + flag.historyCount() + " prior receipts)");
+            + " median (" + flag.historyCount() + " prior receipts)", "Purchases for review");
       }
-      y += 8;
     }
 
     private void drawSummary(String summary) {
-      if (y + 76 > PAGE_HEIGHT - 48) newPage(true, null);
-      y += 2;
-      section("Final spending summary");
-      drawParagraph(summary);
-    }
-
-    private void drawParagraph(String paragraph) {
-      Wrapped wrapped = wrap(clean(paragraph), 94);
-      for (int i = 0; i < wrapped.count; i++) {
-        if (y + 16 > PAGE_HEIGHT - 48) newPage(true, null);
-        text(LEFT, y + 10, 9, false, wrapped.lines[i], 0.24, 0.3, 0.26);
-        y += 14;
+      List<String> wrapped = wrap(summary, CONTENT_WIDTH - 28, 10);
+      for (int start = 0; start < wrapped.size(); ) {
+        ensureSpace(49);
+        int count = Math.min(wrapped.size() - start, (int) ((PAGE_BOTTOM - y - 34) / 15));
+        double height = 34 + count * 15;
+        card(LEFT, y, CONTENT_WIDTH, height, Theme.ICE);
+        text(LEFT + 14, y + 9, 12, true,
+            start == 0 ? "Spending summary" : "Spending summary (continued)", Theme.TEXT);
+        for (int i = 0; i < count; i++)
+          text(LEFT + 14, y + 28 + i * 15, 10, false, wrapped.get(start + i), Theme.TAB_TEXT);
+        y += height + 13;
+        start += count;
       }
     }
 
-    private boolean ensureSpace(double height, Category category) {
-      if (y + height <= PAGE_HEIGHT - 48) return true;
-      newPage(true, category);
-      return false;
+    private void drawParagraph(String paragraph, String heading) {
+      for (String row : wrap(paragraph, CONTENT_WIDTH, 10)) {
+        if (y + 15 > PAGE_BOTTOM) {
+          newPage(true);
+          section(heading + " (continued)");
+        }
+        text(LEFT, y, 10, false, row, Theme.TAB_TEXT);
+        y += 15;
+      }
+      y += 5;
     }
 
-    private void newPage(boolean continuation, Category category) {
-      if (pageCount == pages.length) {
-        StringBuilder[] larger = new StringBuilder[pages.length * 2];
-        System.arraycopy(pages, 0, larger, 0, pageCount);
-        pages = larger;
-      }
-      pages[pageCount++] = new StringBuilder(16_384);
-      y = 43;
+    private void ensureSpace(double height) {
+      if (y + height > PAGE_BOTTOM) newPage(true);
+    }
+
+    private void newPage(boolean continuation) {
+      pages.add(new StringBuilder(16_384));
       if (continuation) {
-        text(LEFT, y + 10, 10, true, "Lunch Ledger - Statement continued",
-            0.12, 0.21, 0.16);
-        text(LEFT, y + 26, 8, false, period, 0.37, 0.42, 0.39);
-        line(LEFT, y + 35, RIGHT, y + 35, 0.78, 0.82, 0.79, 0.7);
-        y += 47;
-        if (category != null) drawCategoryTableHeader(category, true);
+        text(LEFT, 37, 13, true, "Lunch Ledger", Theme.TEXT);
+        text(LEFT, 56, 9, false, "Monthly receipt statement (continued)", Theme.MUTED);
+        rightText(RIGHT, 56, 9, false, period, Theme.TAB_TEXT);
+        line(LEFT, 74, RIGHT, 74, Theme.OUTLINE);
+        y = CONTINUATION_TOP;
       }
     }
 
     private void section(String title) {
-      if (y + 23 > PAGE_HEIGHT - 48) newPage(true, null);
-      text(LEFT, y + 12, 11, true, title, 0.12, 0.21, 0.16);
-      line(LEFT, y + 25, RIGHT, y + 25, 0.85, 0.87, 0.85, 0.6);
-      y += 31;
+      text(LEFT, y, 14, true, title, Theme.TEXT);
+      y += 26;
     }
 
-    private void fill(double x, double top, double width, double height,
-        double r, double g, double b) {
-      pages[pageCount - 1].append(format(r)).append(' ').append(format(g)).append(' ')
-          .append(format(b)).append(" rg ").append(format(x)).append(' ')
+    private StringBuilder canvas() {
+      return pages.getLast();
+    }
+
+    private void fill(double x, double top, double width, double height, Color color) {
+      canvas().append(color(color)).append(" rg ").append(format(x)).append(' ')
           .append(format(PAGE_HEIGHT - top - height)).append(' ').append(format(width))
           .append(' ').append(format(height)).append(" re f\n");
     }
 
-    private void line(double x1, double top1, double x2, double top2,
-        double r, double g, double b, double width) {
-      pages[pageCount - 1].append(format(r)).append(' ').append(format(g)).append(' ')
-          .append(format(b)).append(" RG ").append(format(width)).append(" w ")
+    private void card(double x, double top, double width, double height, Color background) {
+      double bottom = PAGE_HEIGHT - top - height;
+      double upper = bottom + height;
+      double right = x + width;
+      double radius = 8;
+      double control = radius * 0.55228475;
+      canvas().append(color(background)).append(" rg ").append(color(Theme.BORDER))
+          .append(" RG 0.65 w\n");
+      point(x + radius, bottom); canvas().append("m\n");
+      point(right - radius, bottom); canvas().append("l\n");
+      point(right - radius + control, bottom); point(right, bottom + radius - control);
+      point(right, bottom + radius); canvas().append("c\n");
+      point(right, upper - radius); canvas().append("l\n");
+      point(right, upper - radius + control); point(right - radius + control, upper);
+      point(right - radius, upper); canvas().append("c\n");
+      point(x + radius, upper); canvas().append("l\n");
+      point(x + radius - control, upper); point(x, upper - radius + control);
+      point(x, upper - radius); canvas().append("c\n");
+      point(x, bottom + radius); canvas().append("l\n");
+      point(x, bottom + radius - control); point(x + radius - control, bottom);
+      point(x + radius, bottom); canvas().append("c h B\n");
+    }
+
+    private void point(double x, double y) {
+      canvas().append(format(x)).append(' ').append(format(y)).append(' ');
+    }
+
+    private void line(double x1, double top1, double x2, double top2, Color color) {
+      canvas().append(color(color)).append(" RG 0.65 w ")
           .append(format(x1)).append(' ').append(format(PAGE_HEIGHT - top1)).append(" m ")
           .append(format(x2)).append(' ').append(format(PAGE_HEIGHT - top2)).append(" l S\n");
     }
 
-    private void text(double x, double top, double size, boolean bold, String value,
-        double r, double g, double b) {
-      text(x, top, size, bold, value, r, g, b, false);
+    private void text(double x, double top, double size, boolean bold, String value, Color color) {
+      canvas().append("BT /").append(bold ? "F2" : "F1").append(' ')
+          .append(format(size)).append(" Tf ").append(color(color)).append(" rg 1 0 0 1 ")
+          .append(format(x)).append(' ').append(format(PAGE_HEIGHT - top - size))
+          .append(" Tm (").append(literal(value)).append(") Tj ET\n");
     }
 
-    private void text(double x, double top, double size, boolean bold, String value,
-        double r, double g, double b, boolean rightAligned) {
-      String cleaned = clean(value);
-      double px = rightAligned ? x - estimateWidth(cleaned, size) : x;
-      pages[pageCount - 1].append("BT /").append(bold ? "F2" : "F1").append(' ')
-          .append(format(size)).append(" Tf ").append(format(r)).append(' ')
-          .append(format(g)).append(' ').append(format(b)).append(" rg 1 0 0 1 ")
-          .append(format(px)).append(' ').append(format(PAGE_HEIGHT - top - size))
-          .append(" Tm (").append(literal(cleaned)).append(") Tj ET\n");
+    private void rightText(double x, double top, double size, boolean bold, String value,
+        Color color) {
+      text(x - width(value, size, bold), top, size, bold, value, color);
     }
 
     byte[] pdf() {
+      int pageCount = pages.size();
       ByteArrayOutputStream output = new ByteArrayOutputStream();
       writeAscii(output, "%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n");
       int objectCount = 4 + pageCount * 2;
@@ -391,8 +443,8 @@ public final class StatementPdfRenderer {
       writeObject(output, offsets, 4,
           ascii("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"));
       for (int i = 0; i < pageCount; i++) {
-        StringBuilder content = pages[i];
-        content.append("0.78 0.82 0.79 RG 0.6 w ").append(format(LEFT)).append(" 38 m ")
+        StringBuilder content = pages.get(i);
+        content.append(color(Theme.OUTLINE)).append(" RG 0.65 w ").append(format(LEFT)).append(" 38 m ")
             .append(format(RIGHT)).append(" 38 l S\n");
         textOn(content, LEFT, 814, 7.5, "Lunch Ledger | Private account statement");
         textOn(content, RIGHT, 814, 7.5, "Page " + (i + 1) + " of " + pageCount, true);
@@ -420,8 +472,8 @@ public final class StatementPdfRenderer {
 
     private void textOn(StringBuilder canvas, double x, double top, double size,
         String value, boolean rightAligned) {
-      double px = rightAligned ? x - estimateWidth(value, size) : x;
-      canvas.append("BT /F1 ").append(format(size)).append(" Tf 0.34 0.39 0.35 rg 1 0 0 1 ")
+      double px = rightAligned ? x - width(value, size, false) : x;
+      canvas.append("BT /F1 ").append(format(size)).append(" Tf ").append(color(Theme.MUTED)).append(" rg 1 0 0 1 ")
           .append(format(px)).append(' ').append(format(PAGE_HEIGHT - top - size))
           .append(" Tm (").append(literal(value)).append(") Tj ET\n");
     }
@@ -431,49 +483,29 @@ public final class StatementPdfRenderer {
     }
   }
 
-  private static final class Totals {
-    final Category[] categoryList = Category.values();
-    final int categoryCount = categoryList.length;
-    final long[] categories = new long[categoryCount];
-    final int weekCount;
-    final long[] weeks = new long[6];
-    final int receiptCount;
-    long total;
-
-    Totals(MonthlyStatement statement) {
-      // The statement's weeks are clipped at the cutoff; chart exactly those weeks.
-      weekCount = statement.weekCount();
-      int receipts = 0;
-      for (Category c : Category.values()) {
-        MonthlyStatement.Group group = statement.group(c);
-        categories[c.ordinal()] = group.totalSen;
-        receipts += group.count();
-        total = Math.addExact(total, group.totalSen);
+  private static List<String> wrap(String value, double maxWidth, double size) {
+    String text = clean(value);
+    List<String> lines = new ArrayList<>();
+    int start = 0;
+    while (start < text.length()) {
+      int end = start;
+      int lastSpace = -1;
+      double lineWidth = 0;
+      while (end < text.length()) {
+        int codePoint = text.codePointAt(end);
+        double nextWidth = glyphWidth(codePoint, false) * size / 1000;
+        if (end > start && lineWidth + nextWidth > maxWidth) break;
+        lineWidth += nextWidth;
+        if (codePoint == ' ') lastSpace = end;
+        end += Character.charCount(codePoint);
       }
-      receiptCount = receipts;
-      for (int i = 0; i < weekCount; i++)
-        weeks[i] = statement.week(i).totalSen();
-    }
-  }
-
-  private record Wrapped(String[] lines, int count) {}
-
-  private static Wrapped wrap(String value, int max) {
-    String[] lines = new String[Math.max(1, value.length() / max + 2)];
-    int count = 0, start = 0;
-    while (start < value.length()) {
-      int end = Math.min(start + max, value.length());
-      if (end < value.length()) {
-        int space = value.lastIndexOf(' ', end);
-        if (space > start) end = space;
-      }
-      if (count == lines.length) lines = Arrays.copyOf(lines, count * 2);
-      lines[count++] = value.substring(start, end).strip();
+      if (end < text.length() && text.charAt(end) != ' ' && lastSpace > start) end = lastSpace;
+      lines.add(text.substring(start, end).strip());
       start = end;
-      while (start < value.length() && value.charAt(start) == ' ') start++;
+      while (start < text.length() && text.charAt(start) == ' ') start++;
     }
-    if (count == 0) lines[count++] = "";
-    return new Wrapped(lines, count);
+    if (lines.isEmpty()) lines.add("");
+    return lines;
   }
 
   private static String clean(String value) {
@@ -501,6 +533,9 @@ public final class StatementPdfRenderer {
       if (c == '\\' || c == '(' || c == ')') literal.append('\\');
       if (c < 32 || c == 127) {
         literal.append(' ');
+      } else if (c >= 128) {
+        // Octal escapes keep WinAnsi bytes intact when the content stream is serialized.
+        literal.append('\\').append(Integer.toOctalString(c));
       } else {
         literal.append((char) c);
       }
@@ -531,8 +566,46 @@ public final class StatementPdfRenderer {
     writeAscii(output, "\nendobj\n");
   }
 
-  private static double estimateWidth(String value, double size) {
-    return value.length() * size * 0.51;
+  // Advance widths in thousandths of an em for the PDF's standard Helvetica fonts, ASCII 32-126.
+  private static final int[] HELVETICA = {
+      278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+      556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+      1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+      667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+      333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+      556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584
+  };
+  private static final int[] HELVETICA_BOLD = {
+      278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+      556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+      975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+      667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+      333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+      611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584
+  };
+
+  private static int glyphWidth(int codePoint, boolean bold) {
+    // Reserve up to a full em for WinAnsi glyphs outside ASCII.
+    if (codePoint < 32 || codePoint > 126) return 1000;
+    return (bold ? HELVETICA_BOLD : HELVETICA)[codePoint - 32];
+  }
+
+  private static double width(String value, double size, boolean bold) {
+    return value.codePoints().map(codePoint -> glyphWidth(codePoint, bold)).sum() * size / 1000;
+  }
+
+  private static Color categoryColor(Category category) {
+    return switch (category) {
+      case FOOD -> Theme.SERIES_FOOD;
+      case RENT -> Theme.SERIES_RENT;
+      case TRANSPORT -> Theme.SERIES_TRANSPORT;
+      case OTHER -> Theme.SERIES_OTHER;
+    };
+  }
+
+  private static String color(Color color) {
+    return format(color.getRed() / 255.0) + " " + format(color.getGreen() / 255.0)
+        + " " + format(color.getBlue() / 255.0);
   }
 
   private static String format(double value) {

@@ -64,12 +64,20 @@ final class OnboardingPane extends JPanel {
     this.planBanner = form.banner();
     setOpaque(false);
     setLayout(new BorderLayout());
-    page.setBorder(new EmptyBorder(32, 32, 24, 32));
+    page.setBorder(new EmptyBorder(28, 32, 24, 32));
     add(scroll(page));
-    JPanel bar = new JPanel(new BorderLayout(12, 0));
+    JPanel bar = new JPanel(new BorderLayout(12, 0)) {
+      @Override
+      public Insets getInsets() {
+        int w = getWidth();
+        int side = w < PHONE ? 16 : w < TABLET ? 24 : 32;
+        if (w > 1240 + 2 * side) side = (w - 1240) / 2;
+        return new Insets(12, side, 14, side);
+      }
+    };
     bar.setOpaque(true);
     bar.setBackground(CARD);
-    bar.setBorder(new CompoundBorder(new MatteBorder(1, 0, 0, 0, RULE), new EmptyBorder(12, 32, 14, 32)));
+    bar.setBorder(new MatteBorder(1, 0, 0, 0, RULE));
     JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     left.setOpaque(false);
     if (editing) {
@@ -103,13 +111,63 @@ final class OnboardingPane extends JPanel {
 
   private void render() {
     page.removeAll();
-    Grid two = grid(2, 32);
+    if (editing) {
+      renderEditor();
+      return;
+    }
+    Grid two = adaptiveGrid(2, 400, 32);
     two.add(hero());
     two.add(stepCard());
-    page.add(two);
+    page.put(two);
     back.setVisible(at > 0);
-    next.setText(step() == Step.MEALS ? (editing ? "Save changes" : "Start Planning →") : "Continue →");
+    next.setText(step() == Step.MEALS ? "Save and start  →" : "Continue  →");
     refreshPreview();
+    invalidateTree(this);
+    revalidate();
+    repaint();
+    desk.getRootPane().setDefaultButton(next);
+  }
+
+  /** Profile editing: every section on one page with a single Save. */
+  private void renderEditor() {
+    page.put(
+        Kit.pageHead(
+            "Change anything below, then save once",
+            "Profile and plan"));
+    page.gap(18);
+    page.put(planBanner);
+    page.gap(planBanner.isVisible() ? 12 : 0);
+    Grid two = adaptiveGrid(2, 400, 16);
+    Col left = new Col();
+    Col who = card();
+    who.setName("profile.details");
+    who.put(title("Your details"));
+    who.gap(14);
+    who.put(nameF);
+    who.gap(12);
+    Grid small = adaptiveGrid(2, 160, 12);
+    small.add(ageF);
+    small.add(campusF);
+    who.put(small);
+    left.put(who);
+    left.gap(16);
+    Col money = card();
+    money.put(form.commitmentsContent());
+    left.put(money);
+    two.add(left);
+    Col right = new Col();
+    Col prefs = card();
+    prefs.put(form.preferencesContent());
+    right.put(prefs);
+    right.gap(16);
+    Col cal = card();
+    cal.put(form.calendarContent());
+    right.put(cal);
+    two.add(right);
+    page.put(two);
+    back.setVisible(false);
+    stepLabel.setVisible(false);
+    next.setText("Save changes");
     invalidateTree(this);
     revalidate();
     repaint();
@@ -119,27 +177,22 @@ final class OnboardingPane extends JPanel {
   private JComponent hero() {
     Col c = new Col();
     c.setBorder(new EmptyBorder(8, 0, 0, 0));
-    if (editing) {
-      c.put(label("Profile", 34, Font.BOLD, INK));
-      c.gap(12);
-      c.put(note("Edit your student details, monthly commitments, meal preferences and lunch dates."));
-      return c;
-    }
-    c.put(pill("Student Meal Planner", Tone.INFO));
+    c.put(pill("Student meal planner", Tone.INFO));
     c.gap(16);
-    c.put(new Wrap("Plan Your Meals.\nStretch Your Allowance.", 34, Font.BOLD, INK));
+    c.put(new Wrap("Plan your meals.\nStretch your allowance.", 36, MEDIUM, INK));
     c.gap(12);
     c.put(
         new Wrap(
-            "Set your month once. Lunch Ledger turns what is left after rent and transport into a cap"
-                + " for every campus lunch, then shows where you can eat within it.",
+            "Set up your month in three short steps. Lunch Ledger turns what is left after rent and"
+                + " transport into a spending cap for every campus lunch, then shows where you can"
+                + " eat within it.",
             15,
             Font.PLAIN,
             MUTED));
     c.gap(22);
     Col preview = card();
     preview.setName("onb.preview");
-    preview.put(caption("HOW IT WORKS"));
+    preview.put(caption("How it works"));
     preview.gap(10);
     preview.put(previewBody);
     c.put(preview);
@@ -214,6 +267,10 @@ final class OnboardingPane extends JPanel {
 
   private void next() {
     if (saving) return;
+    if (editing) {
+      if (checkProfile()) saveProfile();
+      return;
+    }
     switch (step()) {
       case PROFILE -> {
         if (checkProfile()) {
@@ -228,15 +285,17 @@ final class OnboardingPane extends JPanel {
         }
       }
       default -> {
-        if (editing) saveProfile();
-        else PlanPane.review(desk, form);
+        PlanPane.save(desk, form, next);
       }
     }
   }
 
   private void saveProfile() {
     Plan plan = form.collect(true);
-    if (plan == null) return;
+    if (plan == null) {
+      if (planBanner.isVisible()) render();
+      return;
+    }
     Profile profile = who;
     desk.save(this, () -> desk.service.updateProfile(plan, profile), new Desk.Outcome() {
       public void busy(boolean on) {
@@ -249,6 +308,7 @@ final class OnboardingPane extends JPanel {
       public void saved() {
         desk.setProfile(profile);
         desk.closeProfile();
+        Toast.show(desk, "Profile and plan saved", "Your budget has been updated for the lunches still to come.");
       }
 
       public void invalid(ValidationException ex) {
@@ -257,6 +317,7 @@ final class OnboardingPane extends JPanel {
 
       public void failed(String message) {
         planBanner.show(message);
+        render();
       }
     });
   }
@@ -292,9 +353,9 @@ final class OnboardingPane extends JPanel {
   }
 
   private void profileStep(Col c) {
-    c.put(label("Tell us who is planning", 22, Font.BOLD, INK));
+    c.put(label("Who is planning?", 22, Font.BOLD, INK));
     c.gap(4);
-    c.put(note("Just a name to personalise the app. No sign-in is needed."));
+    c.put(note("Just a name to personalise the app. No account or sign-in is needed."));
     c.gap(18);
     c.put(nameF);
     c.gap(12);
@@ -303,7 +364,7 @@ final class OnboardingPane extends JPanel {
     c.put(campusF);
     if (editing) return;
     c.gap(16);
-    Btn demo = secondary("Load Demo Profile (Aina)", this::useDemoProfile);
+    Btn demo = link("Try it with a demo student (Aina)", this::useDemoProfile);
     demo.setName("onb.demo");
     c.put(buttons(demo));
   }
@@ -345,7 +406,7 @@ final class OnboardingPane extends JPanel {
     c.put(form.commitmentsContent());
     if (editing) return;
     c.gap(12);
-    Btn b = link("Skip setup and use the full plan form", desk::showMainWithPlanForm);
+    Btn b = link("Prefer one page? Use the full plan form", desk::showMainWithPlanForm);
     b.setName("onb.fullform");
     c.put(buttons(b));
   }
@@ -360,7 +421,7 @@ final class OnboardingPane extends JPanel {
     summaryCard.gap(8);
     summaryCard.put(summary);
     summaryCard.gap(10);
-    if (!editing) summaryCard.put(pill("The original food target is recorded when you finish", Tone.INFO));
+    if (!editing) summaryCard.put(pill("Saving locks this month's food budget", Tone.INFO));
     summaryCard.setName("onb.summary");
     c.put(summaryCard);
     c.gap(20);

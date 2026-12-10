@@ -15,57 +15,34 @@ final class Details {
 
   private Details() {}
 
-  /** Opens the dialog centred on {@code owner}. */
+  /** Opens the breakdown as a drawer in the main window. */
   static void show(Desk owner) {
-    JDialog d = new JDialog(owner, "Budget details", Dialog.ModalityType.APPLICATION_MODAL);
-    d.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-    d.getContentPane().setBackground(BG);
-    d.getRootPane()
-        .registerKeyboardAction(
-            e -> d.dispose(),
-            KeyStroke.getKeyStroke("ESCAPE"),
-            JComponent.WHEN_IN_FOCUSED_WINDOW);
-
-    Col content = content(owner.service);
-    content.setBorder(new EmptyBorder(14, 24, 6, 24));
-    Btn close = primary("Close", d::dispose);
+    Sheet s = new Sheet("Budget details", "How your plan, payments and remaining lunch dates produce your cap.");
+    s.setName("details");
+    Col content = content(owner.service, false);
+    s.put(content);
+    Btn close = primary("Close", s::close);
     close.setName("details.close");
-    JPanel south = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 7));
-    south.setBackground(CARD);
-    south.setBorder(new MatteBorder(1, 0, 0, 0, RULE));
-    south.add(close);
-    d.setLayout(new BorderLayout());
-    d.add(content);
-    d.add(south, BorderLayout.SOUTH);
-    d.getRootPane().setDefaultButton(close);
-
-    // Wrapping text needs a width before its height is known, so size in two passes.
-    JComponent pane = (JComponent) d.getContentPane();
-    pane.setPreferredSize(new Dimension(WIDTH, 900));
-    d.pack();
-    for (int i = 0; i < 3; i++) {
-      invalidateTree(pane);
-      pane.validate();
-    }
-    int height = content.getPreferredSize().height + south.getPreferredSize().height;
-    pane.setPreferredSize(new Dimension(WIDTH, height));
-    d.pack();
-    invalidateTree(pane);
-    pane.validate();
-    d.setLocationRelativeTo(owner);
-    d.setVisible(true);
+    s.actions(close);
+    s.showModal(owner);
   }
 
   // ---------------------------------------------------------------- content
 
   static Col content(LedgerService service) {
+    return content(service, true);
+  }
+
+  static Col content(LedgerService service, boolean withTitle) {
     Plan p = service.data().plan;
     BudgetService.Budget b = service.budget();
     Col c = new Col();
-    c.put(label("Budget details", 20, Font.BOLD, INK));
-    c.gap(2);
-    c.put(note("How the plan, your payments and the dates counted produce your cap."));
-    c.gap(10);
+    if (withTitle) {
+      c.put(label("Budget details", 18, Font.BOLD, INK));
+      c.gap(2);
+      c.put(note("How your plan, payments and remaining lunch dates produce your cap."));
+      c.gap(12);
+    }
 
     c.put(title("Commitments"));
     c.gap(3);
@@ -82,14 +59,14 @@ final class Details {
     c.gap(3);
     c.put(
         body(
-            "larger of 0 and "
-                + rm(p.allowance)
+            rm(p.allowance)
                 + " − "
                 + rm(p.rent)
                 + " − "
                 + rm(p.commute)
                 + " = "
-                + rm(b.target())));
+                + rm(b.target())
+                + (b.shortfall() > 0 ? " (it never goes below RM 0.00)" : "")));
     if (b.shortfall() > 0) {
       c.gap(3);
       c.put(
@@ -107,24 +84,24 @@ final class Details {
         new Rows()
             .add("Food", rm(b.food()), false, INK)
             .add("Other", rm(b.other()), false, INK)
-            .add("Monthly actual (food + rent + transport + other)", rm(b.actual()), true, INK));
+            .add("Total spent (food, rent, transport and other)", rm(b.actual()), true, INK));
     section(c);
 
-    c.put(title("Available funds"));
+    c.put(title("Money left"));
     c.gap(3);
     c.put(
         note(
-            "Allowance − larger of reserved or paid rent − larger of reserved or paid transport"
-                + " − food − other. Unpaid commitments reduce what is available but count as spending"
-                + " only once paid."));
+            "Allowance minus rent and transport (whichever is higher: planned or paid), minus food"
+                + " and other spending. Unpaid rent and transport are set aside but only count as"
+                + " spending once you log the payment."));
     c.gap(3);
-    Rows funds = new Rows().add("Signed balance", rm(b.balance()), false, b.balance() < 0 ? BAD : INK);
+    Rows funds = new Rows().add("Balance after commitments", rm(b.balance()), false, b.balance() < 0 ? BAD : INK);
     funds.add("Available for food", rm(b.available()), true, INK);
     if (b.deficit() > 0) funds.add("Deficit", rm(b.deficit()), true, BAD);
     c.put(funds);
     section(c);
 
-    c.put(title("Dates counted and rounding"));
+    c.put(title("How your lunch cap is worked out"));
     c.gap(3);
     boolean compact = p.slotCount > 6;
     StringBuilder dates = new StringBuilder();
@@ -135,14 +112,14 @@ final class Details {
         dates.append(compact ? day.getDayOfMonth() + " " + date(day).split(" ")[2] : date(day));
       }
     }
-    c.put(body(dates.length() == 0 ? "None. No lunches planned." : "Dates counted:  " + dates));
+    c.put(body(dates.length() == 0 ? "No lunch dates left to plan." : "Remaining lunch dates:  " + dates));
     c.gap(3);
     if (b.remaining() == 0)
       c.put(
           body(
               b.deficit() > 0
-                  ? "No lunches planned. Deficit " + rm(b.deficit()) + "."
-                  : "No lunches planned. Residual " + rm(b.balance()) + "."));
+                  ? "No lunch dates left. You are " + rm(b.deficit()) + " over your allowance."
+                  : "No lunch dates left. " + rm(b.balance()) + " is unspent."));
     else
       c.put(
           body(
@@ -153,28 +130,25 @@ final class Details {
                   + (b.remaining() == 1 ? "" : "es")
                   + " = "
                   + rm(b.cap())
-                  + " each, rounded down to a whole sen. "
+                  + " per lunch (rounded down to the sen). "
                   + (b.remainder() == 0
                       ? "Nothing is left over."
-                      : b.remainder()
-                          + " sen ("
-                          + rm(b.remainder())
-                          + ") is held for the next calculation.")));
+                      : "The leftover " + b.remainder() + " sen rolls into the next calculation.")));
     c.gap(2);
     c.put(
         note(
-            "Only unfilled dates from today count. A date drops out once passed or linked to a lunch."));
+            "Only dates from today with no lunch logged count. A date drops out once it passes or a lunch is logged for it."));
     return c;
   }
 
   private static void section(Col c) {
-    c.gap(6);
+    c.gap(10);
     JSeparator s = new JSeparator();
     s.setForeground(RULE);
     s.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
     s.setAlignmentX(Component.LEFT_ALIGNMENT);
     c.put(s);
-    c.gap(6);
+    c.gap(10);
   }
 
   /** Two-column rows with tighter spacing than the shared dialog rows. */
@@ -190,12 +164,15 @@ final class Details {
     Rows add(String name, String value, boolean strong, Color color) {
       GridBagConstraints g = new GridBagConstraints();
       g.gridy = row++;
-      g.insets = new Insets(1, 0, 1, 0);
+      g.insets = new Insets(3, 0, 3, 0);
       g.gridx = 0;
       g.weightx = 1;
       g.fill = GridBagConstraints.HORIZONTAL;
       g.anchor = GridBagConstraints.NORTHWEST;
-      add(label(name, 14, MUTED), g);
+      JLabel n = label(name, 14, MUTED);
+      n.setMinimumSize(new Dimension(20, n.getPreferredSize().height));
+      add(n, g);
+      g.insets = new Insets(3, 12, 3, 0);
       g.gridx = 1;
       g.weightx = 0;
       g.fill = GridBagConstraints.NONE;

@@ -10,6 +10,7 @@ import campus.model.ValidationException;
 import campus.service.MealFinder.MealPlan;
 import java.awt.BorderLayout;
 import java.awt.Component;
+import java.awt.Dimension;
 import java.awt.Font;
 import java.text.ParseException;
 import javax.swing.*;
@@ -26,47 +27,65 @@ final class OndeweiCartPane extends JPanel {
   private final JLabel total = label("", 18, Font.BOLD, INK);
   private final Btn logExpense = primary("Log cart expense", null);
   private final JSpinner quantity = new JSpinner(
-      new SpinnerNumberModel(1, 1, MealPlan.MAX_QUANTITY, 1));
+      new SpinnerNumberModel(1, 1, MealPlan.MAX_QUANTITY, 1)) {
+        @Override
+        public Dimension getPreferredSize() {
+          Dimension d = super.getPreferredSize();
+          return new Dimension(Math.max(d.width, 76), Math.max(d.height, 36));
+        }
 
+        @Override
+        public Dimension getMaximumSize() {
+          return getPreferredSize();
+        }
+      };
+
+  /** Opens the cart as a drawer. Log expense swaps it for the review form. */
   static void show(Component owner, Catalogue catalogue, MealPlan cart, Desk desk) {
-    JDialog dialog = Dialogs.make(owner, "Ondewei cart");
+    Sheet sheet = new Sheet("Your cart", "Estimated menu prices. Log the amount you actually paid.");
+    sheet.setName("ondewei.cart");
     OndeweiCartPane pane = new OndeweiCartPane(catalogue, cart);
-    JPanel content = new JPanel(new BorderLayout());
-    content.setBackground(BG);
-    content.add(pane, BorderLayout.CENTER);
     pane.logExpense.setName("ondewei.cart.log");
     pane.logExpense.addActionListener(e -> {
-      if (pane.logCartExpense(desk)) dialog.dispose();
+      sheet.close();
+      SwingUtilities.invokeLater(() -> pane.logCartExpense(desk));
     });
-    JPanel close = buttons(pane.logExpense, secondary("Close", dialog::dispose));
-    close.setBorder(new EmptyBorder(0, 22, 18, 22));
-    content.add(close, BorderLayout.SOUTH);
-    dialog.setContentPane(content);
-    dialog.setSize(700, 490);
-    dialog.setLocationRelativeTo(owner);
-    dialog.setVisible(true);
+    Btn close = secondary("Close", sheet::close);
+    close.setName("ondewei.cart.close");
+    sheet.fill(pane);
+    sheet.actions(close, pane.logExpense);
+    sheet.onClose(() -> {
+      if (desk.currentPage() == Desk.FINDER && !desk.settingUp()) desk.refreshCart();
+    });
+    sheet.showModal(owner);
   }
 
   OndeweiCartPane(Catalogue catalogue, MealPlan cart) {
     super(new BorderLayout(0, 12));
     this.cart = cart;
     this.catalogue = catalogue;
-    setBackground(BG);
-    setBorder(new EmptyBorder(18, 22, 12, 22));
+    setOpaque(false);
     Col header = new Col();
-    header.put(title("Ondewei cart"));
-    header.gap(4);
     header.put(outlet);
     add(header, BorderLayout.NORTH);
 
     items = table(rows);
     items.setName("ondewei.cart.items");
     items.getColumnModel().getColumn(0).setPreferredWidth(280);
-    add(scroll(items), BorderLayout.CENTER);
+    items.getColumnModel().getColumn(2).setCellRenderer(new Right());
+    items.getColumnModel().getColumn(3).setCellRenderer(new Right());
+    items.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
+    items.getColumnModel().getColumn(1).setMinWidth(44);
+    items.getColumnModel().getColumn(2).setMinWidth(96);
+    items.getColumnModel().getColumn(3).setMinWidth(96);
+    JScrollPane sc = scroll(items);
+    sc.setBorder(new javax.swing.border.LineBorder(RULE));
+    sc.getViewport().setBackground(CARD);
+    add(sc, BorderLayout.CENTER);
 
-    Btn update = secondary("Update quantity", this::updateQuantity);
+    Btn update = secondary("Update", this::updateQuantity);
     update.setName("ondewei.cart.update");
-    Btn remove = secondary("Remove selected", this::removeSelection);
+    Btn remove = secondary("Remove", this::removeSelection);
     remove.setName("ondewei.cart.remove");
     update.setEnabled(false);
     remove.setEnabled(false);
@@ -89,8 +108,10 @@ final class OndeweiCartPane extends JPanel {
     footer.put(buttons(quantityLabel, quantity, update, remove));
     footer.put(error);
     footer.gap(4);
+    footer.gap(8);
     footer.put(total);
-    footer.put(note("Estimated menu prices exclude delivery and platform fees."));
+    footer.gap(2);
+    footer.put(note("Menu prices only. Delivery and platform fees are not included."));
     add(footer, BorderLayout.SOUTH);
     refreshSummary();
   }
@@ -144,7 +165,7 @@ final class OndeweiCartPane extends JPanel {
 
   private void refreshSummary() {
     error.setText("");
-    outlet.setText(cart.count() == 0 ? "Your cart is empty." : outletName());
+    outlet.setText(cart.count() == 0 ? "Your cart is empty. Add dishes from your recommendations or the menu." : "From " + outletName() + ". Select a dish to change its quantity or remove it.");
     total.setText("Estimated total  " + rm(cart.totalSen()));
     logExpense.setEnabled(cart.totalSen() > 0);
   }

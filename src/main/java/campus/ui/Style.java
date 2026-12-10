@@ -30,9 +30,40 @@ final class Style {
   static final String SANS =
       System.getProperty("os.name").startsWith("Windows") ? "Segoe UI" : Font.SANS_SERIF;
 
-  static Font sans(int size, int style) {
-    return new Font(SANS, style, size);
+  /** Weight flag for {@link #sans}: medium (500). Font.BOLD gives semibold (600). */
+  static final int MEDIUM = 8;
+  /** Weight flag for {@link #sans}: bold (700), used for large figures. */
+  static final int HEAVY = 16;
+
+  private static final Font[] INTER = new Font[4];
+  private static final java.util.Map<Long, Font> FONTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+  static {
+    String[] files = {"Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"};
+    for (int i = 0; i < files.length; i++) {
+      try (var in = Style.class.getResourceAsStream("fonts/" + files[i])) {
+        if (in != null) INTER[i] = Font.createFont(Font.TRUETYPE_FONT, in);
+      } catch (Exception ignored) {
+        INTER[i] = null;
+      }
+    }
   }
+
+  /** The interface face: bundled Inter when available, else the platform sans. */
+  static Font sans(int size, int style) {
+    int weight = (style & HEAVY) != 0 ? 3 : (style & Font.BOLD) != 0 ? 2 : (style & MEDIUM) != 0 ? 1 : 0;
+    return FONTS.computeIfAbsent(
+        ((long) size << 8) | weight,
+        k -> {
+          Font base = INTER[weight];
+          if (base == null) base = INTER[0];
+          if (base == null) return new Font(SANS, weight >= 2 ? Font.BOLD : Font.PLAIN, size);
+          return base.deriveFont(Font.PLAIN, (float) size);
+        });
+  }
+
+  /** Width bands for responsive layout. */
+  static final int PHONE = 640, TABLET = 1000;
 
   // ---------------------------------------------------------------- formatting
 
@@ -82,7 +113,7 @@ final class Style {
   // ---------------------------------------------------------------- install
 
   static void install() {
-    System.setProperty("awt.useSystemAAFontSettings", "lcd_hrgb");
+    System.setProperty("awt.useSystemAAFontSettings", "on");
     System.setProperty("swing.aatext", "true");
     try {
       UIManager.setLookAndFeel(UIManager.getCrossPlatformLookAndFeelClassName());
@@ -135,7 +166,11 @@ final class Style {
     UIManager.put("MenuItem.disabledForeground", MUTED);
     UIManager.put("ToolTip.background", INK);
     UIManager.put("ToolTip.foreground", Color.WHITE);
-    UIManager.put("ToolTip.border", new EmptyBorder(4, 8, 4, 8));
+    UIManager.put("ToolTip.border", new EmptyBorder(6, 10, 6, 10));
+    UIManager.put("ToolTip.font", sans(13, Font.PLAIN));
+    UIManager.put("Spinner.font", sans(14, Font.PLAIN));
+    UIManager.put("FormattedTextField.font", sans(14, Font.PLAIN));
+    UIManager.put("TextArea.font", sans(15, Font.PLAIN));
     ToolTipManager.sharedInstance().setInitialDelay(350);
   }
 
@@ -212,7 +247,7 @@ final class Style {
   }
 
   /** Space a floating card reserves around its body for the soft shadow. */
-  static final int LIFT = 6;
+  static final int LIFT = 3;
 
   /**
    * White rounded card with a one pixel border. A floating card paints a soft multi-layer shadow
@@ -231,7 +266,7 @@ final class Style {
       this.fill = fill;
       this.line = line;
       this.floating = floating;
-      this.arc = floating ? 18 : 14;
+      this.arc = 20;
       setOpaque(false);
       int m = floating ? LIFT : 1;
       setBorder(new EmptyBorder(padV + m, padH + m, padV + m + (floating ? 2 : 0), padH + m));
@@ -254,10 +289,10 @@ final class Style {
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
       Rectangle r = body();
       if (floating) {
-        for (int i = LIFT; i >= 1; i--) {
-          g.setColor(new Color(15, 23, 42, 2 + (LIFT - i)));
-          g.fillRoundRect(r.x - i, r.y - i + 2, r.width - 1 + 2 * i, r.height - 1 + 2 * i, arc + 2 * i, arc + 2 * i);
-        }
+        g.setColor(new Color(16, 24, 40, 8));
+        g.fillRoundRect(r.x - 1, r.y, r.width + 1, r.height + 2, arc + 2, arc + 2);
+        g.setColor(new Color(16, 24, 40, 10));
+        g.fillRoundRect(r.x, r.y + 1, r.width - 1, r.height, arc, arc);
       }
       paintBody(g, r);
       g.setColor(line);
@@ -268,20 +303,26 @@ final class Style {
     }
   }
 
-  /** Paints the hero fill: white fading to sky blue on a diagonal, with soft wave rings. */
+  /** Paints the featured card: white with a soft mint glow rising from the lower right. */
   static void paintHero(Graphics2D g, Rectangle r) {
-    Shape clip = new java.awt.geom.RoundRectangle2D.Float(r.x, r.y, r.width - 1, r.height - 1, 18, 18);
+    Shape clip = new java.awt.geom.RoundRectangle2D.Float(r.x, r.y, r.width - 1, r.height - 1, 20, 20);
     Shape old = g.getClip();
     g.clip(clip);
-    g.setPaint(new GradientPaint(r.x, r.y, Color.WHITE, r.x + r.width, r.y + r.height, new Color(0xCF, 0xEE, 0xFA)));
+    g.setColor(CARD);
     g.fill(clip);
-    int cx = r.x + r.width - r.height / 3, cy = r.y + r.height + r.height / 6;
-    for (int i = 0; i < 5; i++) {
-      int rad = r.height / 2 + i * 34;
-      g.setColor(new Color(14, 165, 233, 30 - i * 5));
-      g.setStroke(new BasicStroke(i == 0 ? 2f : 1.4f));
-      g.drawOval(cx - rad, cy - rad, rad * 2, rad * 2);
-    }
+    Color m = Theme.MINT;
+    float cx = r.x + r.width * 0.78f, cy = r.y + r.height * 1.05f;
+    float rad = Math.max(r.width * 0.75f, r.height * 1.6f);
+    g.setPaint(
+        new RadialGradientPaint(
+            cx, cy, rad,
+            new float[] {0f, 0.45f, 1f},
+            new Color[] {
+              new Color(m.getRed(), m.getGreen(), m.getBlue(), 235),
+              new Color(m.getRed(), m.getGreen(), m.getBlue(), 120),
+              new Color(m.getRed(), m.getGreen(), m.getBlue(), 0)
+            }));
+    g.fill(clip);
     g.setClip(old);
   }
 
@@ -298,7 +339,7 @@ final class Style {
   }
 
   static Col card() {
-    return new Card(CARD, RULE, 20, 22, true);
+    return new Card(CARD, RULE, 18, 20, true);
   }
 
   static Col hero() {
@@ -318,8 +359,17 @@ final class Style {
     g.setLayout(
         new LayoutManager() {
           private int cols(int width) {
-            if (width <= 0 || (width + gap) / (minCol + gap) >= maxCols) return maxCols;
-            return Math.max(1, maxCols / 2);
+            if (width <= 0) {
+              Container parent = g.getParent();
+              width = parent == null ? 0 : parent.getWidth() - parent.getInsets().left - parent.getInsets().right;
+              if (width <= 0) return maxCols;
+            }
+            int fit = Math.max(1, (width + gap) / (minCol + gap));
+            fit = Math.min(maxCols, fit);
+            // Avoid a lonely orphan: 4 items in 3 columns read better as 2 by 2.
+            int n = g.getComponentCount();
+            if (n > fit && fit > 1 && n % fit != 0 && n % (fit - 1) == 0) fit--;
+            return fit;
           }
 
           private int last = -1;
@@ -328,15 +378,20 @@ final class Style {
 
           public void removeLayoutComponent(Component c) {}
 
+          private int[] rowHeights(Container p, int c) {
+            int n = p.getComponentCount();
+            int[] rows = new int[(n + c - 1) / c];
+            for (int i = 0; i < n; i++) rows[i / c] = Math.max(rows[i / c], p.getComponent(i).getPreferredSize().height);
+            return rows;
+          }
+
           public Dimension preferredLayoutSize(Container p) {
-            int n = p.getComponentCount(), c = cols(p.getWidth()), h = 0, w = 0;
-            for (Component k : p.getComponents()) {
-              Dimension d = k.getPreferredSize();
-              h = Math.max(h, d.height);
-              w = Math.max(w, d.width);
-            }
-            int rows = (n + c - 1) / c;
-            return new Dimension(w * c + gap * (c - 1), rows == 0 ? 0 : rows * h + gap * (rows - 1));
+            int c = cols(p.getWidth()), w = 0;
+            for (Component k : p.getComponents()) w = Math.max(w, k.getPreferredSize().width);
+            int[] rows = rowHeights(p, c);
+            int h = 0;
+            for (int r : rows) h += r;
+            return new Dimension(w * c + gap * (c - 1), rows.length == 0 ? 0 : h + gap * (rows.length - 1));
           }
 
           public Dimension minimumLayoutSize(Container p) {
@@ -350,11 +405,14 @@ final class Style {
               last = c;
               if (!first) SwingUtilities.invokeLater(() -> { invalidateTree(p); p.revalidate(); });
             }
-            int h = 0;
-            for (Component k : p.getComponents()) h = Math.max(h, k.getPreferredSize().height);
+            int[] rows = rowHeights(p, c);
             int cw = (p.getWidth() - gap * (c - 1)) / c;
-            for (int i = 0; i < n; i++)
-              p.getComponent(i).setBounds((i % c) * (cw + gap), (i / c) * (h + gap), cw, h);
+            int y = 0;
+            for (int r = 0; r < rows.length; r++) {
+              for (int i = r * c; i < Math.min(n, r * c + c); i++)
+                p.getComponent(i).setBounds((i % c) * (cw + gap), y, cw, rows[r]);
+              y += rows[r] + gap;
+            }
           }
         });
     return g;
@@ -363,19 +421,16 @@ final class Style {
   /** Left-aligned row of buttons. */
   static JPanel buttons(Component... items) {
     JPanel p =
-        new JPanel() {
+        new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 8)) {
           @Override
           public Dimension getMaximumSize() {
             return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
           }
         };
-    p.setLayout(new BoxLayout(p, BoxLayout.X_AXIS));
     p.setOpaque(false);
-    for (int i = 0; i < items.length; i++) {
-      if (i > 0) p.add(Box.createHorizontalStrut(8));
-      p.add(items[i]);
-    }
-    p.add(Box.createHorizontalGlue());
+    p.setBorder(new EmptyBorder(-8, -8, -8, 0));
+    p.setAlignmentX(Component.LEFT_ALIGNMENT);
+    for (Component c : items) p.add(c);
     return p;
   }
 
@@ -408,6 +463,20 @@ final class Style {
     Page gap(int n) {
       add(Box.createVerticalStrut(n));
       return this;
+    }
+
+    /** Largest width the content column grows to; wider windows centre it. */
+    int maxContent = 1240;
+
+    /** Side padding follows the width: 16 on phones, 24 on tablets, 32 on laptops. */
+    @Override
+    public Insets getInsets() {
+      Insets in = super.getInsets();
+      if (!(getBorder() instanceof EmptyBorder) || in.left < 16) return in;
+      int w = getWidth();
+      int side = w <= 0 ? in.left : w < PHONE ? 16 : w < TABLET ? 24 : 32;
+      if (w > maxContent + 2 * side) side = (w - maxContent) / 2;
+      return new Insets(in.top, side, in.bottom, side);
     }
 
     @Override
@@ -587,7 +656,7 @@ final class Style {
 
   /** An 11px bold label drawn upper-case with wide tracking. Its text stays as given. */
   static final class Eyebrow extends JLabel {
-    private static final float TRACK = 1.1f;
+    private static final float TRACK = 0.6f;
 
     Eyebrow(String text) {
       super(text);
@@ -619,7 +688,7 @@ final class Style {
     @Override
     protected void paintComponent(Graphics gr) {
       Graphics2D g = (Graphics2D) gr.create();
-      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_LCD_HRGB);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
       g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
       g.setFont(getFont());
       g.setColor(isEnabled() ? getForeground() : DISABLED);
@@ -638,10 +707,12 @@ final class Style {
 
   /** A labelled money or date figure for the top of a screen. */
   static Col metric(String name, String value, String detail, Color valueColor) {
-    Col p = card();
-    p.put(caption(name));
-    p.gap(6);
-    p.put(label(value, 26, Font.BOLD, valueColor));
+    Col p = new Card(CARD, RULE, 16, 18, true);
+    p.put(label(name, 14, MEDIUM, Theme.TAB_TEXT));
+    p.gap(10);
+    JComponent v = Charts.Figure.money(value, 30, valueColor);
+    v.setName("metric.value");
+    p.put(v);
     if (detail != null && !detail.isEmpty()) {
       p.gap(4);
       p.put(new Wrap(detail, 13, Font.PLAIN, MUTED));
@@ -680,7 +751,7 @@ final class Style {
       setFont(sans(15, Font.PLAIN));
       setForeground(INK);
       setCaretColor(INK);
-      setSelectionColor(new Color(0xB9, 0xE3, 0xF5));
+      setSelectionColor(Theme.MINT);
       setSelectedTextColor(INK);
       addFocusListener(
           new FocusAdapter() {
@@ -701,6 +772,17 @@ final class Style {
     protected void paintComponent(Graphics g) {
       paintInputBackground(g, this);
       super.paintComponent(g);
+      Object hint = getClientProperty("placeholder");
+      if (hint != null && getText().isEmpty()) {
+        Graphics2D g2 = (Graphics2D) g.create();
+        g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g2.setColor(Theme.DISABLED);
+        g2.setFont(getFont());
+        Insets in = getInsets();
+        FontMetrics fm = g2.getFontMetrics();
+        g2.drawString(hint.toString(), in.left, (getHeight() - fm.getHeight()) / 2 + fm.getAscent());
+        g2.dispose();
+      }
     }
 
     @Override
@@ -982,7 +1064,7 @@ final class Style {
       setFocusPainted(false);
       setOpaque(false);
       setRolloverEnabled(true);
-      setFont(sans(14, kind == Kind.NAV ? Font.PLAIN : Font.BOLD));
+      setFont(sans(14, kind == Kind.NAV ? MEDIUM : Font.BOLD));
       setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
       setHorizontalAlignment(CENTER);
       getAccessibleContext().setAccessibleName(text);
@@ -1026,7 +1108,7 @@ final class Style {
 
     void setCurrent(boolean on) {
       current = on;
-      if (kind == Kind.NAV) setFont(sans(14, on ? Font.BOLD : Font.PLAIN));
+      if (kind == Kind.NAV) setFont(sans(14, on ? Font.BOLD : MEDIUM));
       repaint();
     }
 
@@ -1040,7 +1122,7 @@ final class Style {
     public Dimension getPreferredSize() {
       int w = getFontMetrics(getFont()).stringWidth(getText());
       return switch (kind) {
-        case PRIMARY, SECONDARY -> new Dimension(Math.max(tight() ? 64 : 84, w + (tight() ? 28 : 40)), Boolean.TRUE.equals(getClientProperty("pill36")) ? 36 : 40);
+        case PRIMARY, SECONDARY -> new Dimension(Math.max(tight() ? 64 : 76, w + (tight() ? 24 : 32)), Boolean.TRUE.equals(getClientProperty("pill36")) ? 34 : 40);
         case LINK -> new Dimension(w + 6, 26);
         case NAV -> new Dimension(w + (compact() ? 18 : 30), 36);
       };
@@ -1060,7 +1142,8 @@ final class Style {
     protected void paintComponent(Graphics gr) {
       Graphics2D g = (Graphics2D) gr.create();
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_LCD_HRGB);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+      g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
       int w = getWidth(), h = getHeight();
       boolean on = isEnabled(), pressed = getModel().isPressed();
       Color bg = null, fg, border = null;
@@ -1070,9 +1153,10 @@ final class Style {
           fg = Color.WHITE;
         }
         case SECONDARY -> {
-          bg = !on ? Theme.SUBTLE : current ? Theme.ICE : pressed ? Theme.BORDER : hover ? Theme.SUBTLE : CARD;
-          fg = on ? (current ? Theme.ICE_TEXT : INK) : DISABLED;
-          border = current && on ? Theme.PRIMARY : Theme.OUTLINE;
+          boolean danger = Boolean.TRUE.equals(getClientProperty("danger"));
+          bg = !on ? Theme.SUBTLE : danger ? (pressed ? Theme.BAD_LINE : hover ? Theme.BAD_BG : CARD) : current ? Theme.ICE : pressed ? Theme.BORDER : hover ? Theme.SUBTLE : CARD;
+          fg = on ? (danger ? BAD : current ? Theme.ICE_TEXT : INK) : DISABLED;
+          border = danger && on ? Theme.BAD_LINE : current && on ? Theme.PRIMARY : Theme.OUTLINE;
         }
         case NAV -> {
           bg = current ? Theme.ICE : hover && on ? Theme.SUBTLE : null;
@@ -1081,7 +1165,7 @@ final class Style {
         default -> fg = on ? INK : DISABLED;
       }
       smooth(g);
-      float arc = pillArc(w, h);
+      float arc = kind == Kind.LINK ? 6 : pillArc(w, h);
       if (bg != null) {
         g.setColor(bg);
         g.fill(inset(w, h, arc));
@@ -1094,12 +1178,18 @@ final class Style {
       FontMetrics fm = g.getFontMetrics();
       String t = getText();
       int tw = fm.stringWidth(t);
+      if (kind != Kind.LINK && tw > w - 24 && t.length() > 1) {
+        while (t.length() > 1 && fm.stringWidth(t + "…") > w - 24) t = t.substring(0, t.length() - 1);
+        t = t.strip() + "…";
+        tw = fm.stringWidth(t);
+        if (getToolTipText() == null) setToolTipText(getText());
+      }
       int tx = (w - tw) / 2;
       int ty = (h - fm.getHeight()) / 2 + fm.getAscent();
       g.setColor(fg);
       g.drawString(t, tx, ty);
       if (kind == Kind.LINK && on) g.drawLine(tx, ty + 2, tx + tw, ty + 2);
-      if (isFocusOwner() && !byMouse) ring(g, w, h, h);
+      if (isFocusOwner() && !byMouse) ring(g, w, h, (int) arc + 2);
       g.dispose();
     }
   }
@@ -1169,7 +1259,7 @@ final class Style {
     protected void paintComponent(Graphics gr) {
       Graphics2D g = (Graphics2D) gr.create();
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_LCD_HRGB);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
       int w = getWidth(), h = getHeight();
       boolean on = isEnabled(), sel = isSelected();
       g.setColor(sel ? Theme.ICE : !on ? Theme.SUBTLE : hover ? Theme.SUBTLE : CARD);
@@ -1249,19 +1339,18 @@ final class Style {
     protected void paintComponent(Graphics gr) {
       Graphics2D g = (Graphics2D) gr.create();
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_LCD_HRGB);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
       int w = getWidth(), h = getHeight();
       boolean sel = isSelected();
-      g.setColor(sel ? (hover ? Theme.PRIMARY_HOVER : Theme.PRIMARY) : hover ? Theme.ICE : CARD);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+      g.setColor(sel ? Theme.ICE : hover ? Theme.SUBTLE : CARD);
       smooth(g);
       g.fill(inset(w, h, pillArc(w, h)));
-      if (!sel) {
-        g.setColor(Theme.OUTLINE);
-        g.draw(inset(w, h, pillArc(w, h)));
-      }
-      g.setFont(sans(14, sel ? Font.BOLD : Font.PLAIN));
+      g.setColor(sel ? Theme.PRIMARY : Theme.OUTLINE);
+      g.draw(inset(w, h, pillArc(w, h)));
+      g.setFont(sans(14, sel ? Font.BOLD : MEDIUM));
       FontMetrics fm = g.getFontMetrics();
-      g.setColor(sel ? Color.WHITE : INK);
+      g.setColor(sel ? Theme.ICE_TEXT : INK);
       g.drawString(getText(), (w - fm.stringWidth(getText())) / 2, (h - fm.getHeight()) / 2 + fm.getAscent());
       if (isFocusOwner() && !byMouse) ring(g, w, h, h);
       g.dispose();
@@ -1286,6 +1375,16 @@ final class Style {
       return d;
     }
 
+    /** Lays out as FlowLayout does, then narrows any item wider than the row so it never overflows. */
+    @Override
+    public void layoutContainer(Container t) {
+      super.layoutContainer(t);
+      int max = t.getWidth() - t.getInsets().left - t.getInsets().right - getHgap() * 2;
+      if (max <= 40) return;
+      for (Component c : t.getComponents())
+        if (c.isVisible() && c.getWidth() > max) c.setSize(max, c.getHeight());
+    }
+
     private Dimension measure(Container t) {
       synchronized (t.getTreeLock()) {
         int tw = t.getWidth();
@@ -1301,6 +1400,7 @@ final class Style {
         for (Component c : t.getComponents()) {
           if (!c.isVisible()) continue;
           Dimension d = c.getPreferredSize();
+          d.width = Math.min(d.width, Math.max(40, max));
           if (!first && x + d.width > max) {
             h += rowH + getVgap();
             w = Math.max(w, x);
@@ -1452,9 +1552,9 @@ final class Style {
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
       smooth(g);
       g.setColor(bad ? Theme.BAD_BG : Theme.ICE);
-      g.fill(inset(getWidth(), getHeight(), 10));
+      g.fill(inset(getWidth(), getHeight(), 12));
       g.setColor(bad ? Theme.BAD_LINE : Theme.ICE_LINE);
-      g.draw(inset(getWidth(), getHeight(), 10));
+      g.draw(inset(getWidth(), getHeight(), 12));
       g.dispose();
     }
 
@@ -1474,7 +1574,7 @@ final class Style {
             return new Dimension(getPreferredSize().width, getPreferredSize().height);
           }
         };
-    t.setRowHeight(36);
+    t.setRowHeight(40);
     t.setShowVerticalLines(false);
     t.setShowHorizontalLines(true);
     t.setGridColor(RULE);
@@ -1494,9 +1594,9 @@ final class Style {
           public Component getTableCellRendererComponent(
               JTable table, Object v, boolean sel, boolean foc, int row, int col) {
             JLabel l = (JLabel) super.getTableCellRendererComponent(table, v, false, false, row, col);
-            l.setFont(sans(13, Font.BOLD));
+            l.setFont(sans(12, Font.BOLD));
             l.setForeground(MUTED);
-            l.setBackground(BG);
+            l.setBackground(Theme.SUBTLE);
             l.setBorder(
                 new CompoundBorder(
                     new MatteBorder(0, 0, 1, 0, RULE), new EmptyBorder(0, 10, 0, 10)));
@@ -1508,7 +1608,7 @@ final class Style {
           }
         };
     t.getTableHeader().setDefaultRenderer(head);
-    t.getTableHeader().setPreferredSize(new Dimension(10, 34));
+    t.getTableHeader().setPreferredSize(new Dimension(10, 36));
     DefaultTableCellRenderer cell = new Left();
     t.setDefaultRenderer(Object.class, cell);
     // Tab leaves the table instead of walking cell by cell.

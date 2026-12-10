@@ -5,69 +5,15 @@ import static campus.ui.Style.*;
 import campus.model.*;
 import campus.service.*;
 import java.awt.*;
-import java.time.LocalDate;
 import javax.swing.*;
 import javax.swing.border.*;
-import javax.swing.table.AbstractTableModel;
 
-/** Modal dialogs: budget details, receipt, revision history and the retry prompt. */
+/**
+ * Confirmations, messages, the saved-receipt notice and revision history. All of them open inside
+ * the main window ({@link Sheet}, {@link Toast}); none opens a separate window.
+ */
 final class Dialogs {
   private Dialogs() {}
-
-  static JDialog make(Component parent, String title) {
-    Window w = parent instanceof Window win ? win : SwingUtilities.getWindowAncestor(parent);
-    JDialog d = new JDialog(w, title, Dialog.ModalityType.APPLICATION_MODAL);
-    d.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-    d.getContentPane().setBackground(BG);
-    d.getRootPane()
-        .registerKeyboardAction(
-            e -> d.dispose(),
-            KeyStroke.getKeyStroke("ESCAPE"),
-            JComponent.WHEN_IN_FOCUSED_WINDOW);
-    return d;
-  }
-
-  private static JPanel footer(Component... items) {
-    JPanel south = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 12));
-    south.setBackground(CARD);
-    south.setBorder(new MatteBorder(1, 0, 0, 0, RULE));
-    for (Component c : items) south.add(c);
-    return south;
-  }
-
-  /** Sizes a dialog to its content, capped to the parent window. */
-  private static void fit(JDialog d, Page page, Component parent, int width) {
-    int max = Math.max(360, (parent == null ? 700 : parent.getHeight()) - 60);
-    d.setSize(width, max);
-    for (int i = 0; i < 3; i++) {
-      invalidateTree(d.getContentPane());
-      d.getContentPane().validate();
-    }
-    int h = page.getPreferredSize().height + 80 + 30;
-    d.setSize(width, Math.min(h, max));
-    invalidateTree(d.getContentPane());
-    d.getContentPane().validate();
-    d.setLocationRelativeTo(parent);
-  }
-
-  private static JDialog show(
-      Component parent, String title, JComponent content, int width, String primaryText, Component... extra) {
-    JDialog d = make(parent, title);
-    Page page = new Page();
-    page.setBorder(new EmptyBorder(20, 24, 14, 24));
-    page.put(content);
-    d.setLayout(new BorderLayout());
-    d.add(scroll(page));
-    Component[] items = new Component[extra.length + 1];
-    System.arraycopy(extra, 0, items, 0, extra.length);
-    Btn done = primary(primaryText == null ? "Close" : primaryText, d::dispose);
-    items[extra.length] = done;
-    d.add(footer(items), BorderLayout.SOUTH);
-    d.getRootPane().setDefaultButton(done);
-    fit(d, page, parent, width);
-    d.setVisible(true);
-    return d;
-  }
 
   // ---------------------------------------------------------------- confirm
 
@@ -81,45 +27,39 @@ final class Dialogs {
   }
 
   private static boolean confirm(Component parent, String title, String message, String yes, String no, boolean yesDefault) {
-    JDialog d = make(parent, title);
     boolean[] result = new boolean[1];
-    Col body = new Col();
-    body.setBorder(new EmptyBorder(22, 24, 12, 24));
-    body.put(label(title, 18, Font.BOLD, INK));
-    body.gap(10);
-    body.put(new Wrap(message, 14, Font.PLAIN, INK));
-    Btn no2 = secondary(no, d::dispose);
-    Btn yes2 =
-        primary(
-            yes,
-            () -> {
-              result[0] = true;
-              d.dispose();
-            });
-    d.setLayout(new BorderLayout());
-    d.add(body);
-    d.add(footer(no2, yes2), BorderLayout.SOUTH);
-    d.getRootPane().setDefaultButton(yesDefault ? yes2 : no2);
-    d.setSize(470, 240);
-    for (int i = 0; i < 3; i++) {
-      invalidateTree(d.getContentPane());
-      d.getContentPane().validate();
+    Sheet s = new Sheet(title, null, Sheet.Kind.DIALOG);
+    s.setName("confirm");
+    s.put(new Wrap(message, 14, Font.PLAIN, INK));
+    Btn noB = secondary(no, s::close);
+    noB.setName("confirm.no");
+    Btn yesB = yesDefault ? primary(yes, null) : new Btn(yes, Kind.SECONDARY, null);
+    yesB.setName("confirm.yes");
+    if (!yesDefault) {
+      yesB.setForeground(BAD);
+      yesB.putClientProperty("danger", Boolean.TRUE);
     }
-    d.setSize(470, body.getPreferredSize().height + 80 + 30);
-    invalidateTree(d.getContentPane());
-    d.getContentPane().validate();
-    d.setLocationRelativeTo(parent);
-    d.setVisible(true);
+    yesB.addActionListener(
+        e -> {
+          result[0] = true;
+          s.close();
+        });
+    s.actions(noB, yesB);
+    s.setDefault(yesDefault ? yesB : noB);
+    s.focusFirst(yesDefault ? yesB : noB);
+    s.showModal(parent);
     return result[0];
   }
 
-  /** A short read-only message with a Close button. */
+  /** A short message with a Close button, for problems the student must read. */
   static void info(Component parent, String title, String message) {
-    Col c = new Col();
-    c.put(label(title, 20, Font.BOLD, INK));
-    c.gap(10);
-    c.put(new Wrap(message, 14, Font.PLAIN, INK));
-    show(parent, title, c, 420, "Close");
+    Sheet s = new Sheet(title, null, Sheet.Kind.DIALOG);
+    s.setName("info");
+    s.put(new Wrap(message, 14, Font.PLAIN, INK));
+    Btn close = primary("Close", s::close);
+    s.actions(close);
+    s.focusFirst(close);
+    s.showModal(parent);
   }
 
   // ---------------------------------------------------------------- key/value rows
@@ -136,18 +76,20 @@ final class Dialogs {
     Rows add(String name, String value, boolean strong, Color color) {
       GridBagConstraints g = new GridBagConstraints();
       g.gridy = row++;
-      g.insets = new Insets(3, 0, 3, 0);
+      g.insets = new Insets(5, 0, 5, 0);
       g.anchor = GridBagConstraints.NORTHWEST;
       g.gridx = 0;
       g.weightx = 1;
       g.fill = GridBagConstraints.HORIZONTAL;
-      JLabel n = label(name, 14, MUTED);
+      JLabel n = label(name, 14, strong ? Font.BOLD : Font.PLAIN, strong ? INK : MUTED);
+      n.setMinimumSize(new Dimension(20, n.getPreferredSize().height));
       add(n, g);
       g.gridx = 1;
       g.weightx = 0;
       g.fill = GridBagConstraints.NONE;
       g.anchor = GridBagConstraints.NORTHEAST;
-      JLabel v = label(value, 14, strong ? Font.BOLD : Font.PLAIN, color);
+      g.insets = new Insets(5, 12, 5, 0);
+      JLabel v = label(value, 14, strong ? Font.BOLD : MEDIUM, color);
       v.setHorizontalAlignment(SwingConstants.RIGHT);
       add(v, g);
       return this;
@@ -163,138 +105,109 @@ final class Dialogs {
     }
   }
 
-  private static JComponent rule() {
-    JSeparator s = new JSeparator();
-    s.setForeground(RULE);
-    s.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
-    s.setAlignmentX(Component.LEFT_ALIGNMENT);
-    return s;
-  }
-
   // ---------------------------------------------------------------- receipt
 
-  /** Shown only after the ledger has committed the receipt. */
-  static void receipt(
-      Desk desk,
-      Expense e,
-      BudgetService.Budget before,
-      BudgetService.Budget after,
-      int part,
-      int parts) {
-    MonthData data = desk.service.data();
-    Col c = new Col();
-    c.put(
-        caption(
-            "RECEIPT " + e.id + "  ·  REVISION " + e.revision
-                + (parts > 1 ? "  ·  " + part + " OF " + parts : "")));
-    c.gap(6);
-    c.put(label(rm(e.amount), 32, Font.BOLD, INK));
-    c.gap(2);
-    c.put(body(e.description));
-    c.gap(2);
-    c.put(note(date(e.date) + "  ·  " + pretty(e.category.name())));
-    String line = "";
+  /** What a saved receipt means for the plan, in one sentence. Empty when there is nothing to add. */
+  static String receiptLine(MonthData data, Expense e, BudgetService.Budget before) {
     if (e.revision == 1
         && e.plannedLunchDate().isPresent()
         && before.next() != null
         && e.date.equals(before.next())) {
       long delta = e.amount - before.cap();
-      line =
-          "Counted as the " + date(e.date) + " planned lunch: "
-              + (delta == 0
-                  ? "exactly on the " + rm(before.cap()) + " plan."
-                  : rm(Math.abs(delta))
-                      + (delta > 0 ? " over " : " under ")
-                      + "the " + rm(before.cap()) + " plan.");
-    } else if (e.revision == 1 && e.plannedLunchDate().isPresent())
-      line = "Counted as the " + date(e.plannedLunchDate().get()) + " planned lunch.";
-    else if (e.revision > 1) {
+      return "Counted as the " + date(e.date) + " planned lunch: "
+          + (delta == 0
+              ? "exactly on the " + rm(before.cap()) + " plan."
+              : rm(Math.abs(delta)) + (delta > 0 ? " over " : " under ") + "the " + rm(before.cap()) + " plan.");
+    }
+    if (e.revision == 1 && e.plannedLunchDate().isPresent())
+      return "Counted as the " + date(e.plannedLunchDate().get()) + " planned lunch.";
+    if (e.revision > 1)
       for (int i = 0; i < data.revisionCount(); i++) {
         Expense old = data.row(i);
         if (old.id.equals(e.id) && old.revision == e.revision - 1)
-          line = "Corrected from " + rm(old.amount) + " (revision " + old.revision + ").";
+          return "Corrected from " + rm(old.amount) + ".";
       }
-    }
-    if (!line.isEmpty()) {
-      c.gap(10);
-      c.put(new Wrap(line, 14, Font.BOLD, line.contains(" over ") ? BAD : Theme.OK_FG));
-    }
-    c.gap(16);
-    Grid g = grid(2, 10);
-    g.add(
-        after.deficit() > 0
-            ? metric("Deficit", rm(after.deficit()), "Spending has passed the allowance.", BAD)
-            : metric(
-                "Remaining for food",
-                rm(after.available()),
-                after.remaining() + " lunch" + (after.remaining() == 1 ? "" : "es") + " left",
-                INK));
-    g.add(
-        after.remaining() == 0
-            ? metric("Next lunch cap", "None", "No lunches planned.", INK)
-            : metric(
-                "Next lunch cap",
-                rm(after.cap()),
-                (before.remaining() > 0 && before.cap() != after.cap()
-                        ? "Was " + rm(before.cap()) + ".  "
-                        : "")
-                    + date(after.next())
-                    + (after.remainder() == 0
-                        ? ""
-                        : ".  " + after.remainder() + " sen held."),
-                ACCENT));
-    c.put(g);
-    show(desk, "Receipt " + e.id, c, 500, "Done");
+    return "";
+  }
+
+  /** What is left after a save, in one sentence. */
+  static String afterLine(BudgetService.Budget before, BudgetService.Budget after) {
+    if (after.deficit() > 0) return "Spending has passed the allowance by " + rm(after.deficit()) + ".";
+    String left = rm(after.available()) + " left for food";
+    if (after.remaining() == 0) return left + ". No lunches left to plan.";
+    return left
+        + " · next lunch cap " + rm(after.cap())
+        + (before.remaining() > 0 && before.cap() != after.cap() ? " (was " + rm(before.cap()) + ")" : "")
+        + (after.remainder() == 0 ? "" : ", " + after.remainder() + " sen held")
+        + ".";
+  }
+
+  /** Shown once the ledger has committed the receipt: a toast, so nothing needs to be closed. */
+  static void receipt(
+      Desk desk, Expense e, BudgetService.Budget before, BudgetService.Budget after, int part, int parts) {
+    String line = receiptLine(desk.service.data(), e, before);
+    Toast.show(
+        desk,
+        "Saved " + e.id + " · " + rm(e.amount) + (parts > 1 ? "  (" + part + " of " + parts + ")" : ""),
+        (line.isEmpty() ? "" : line + " ") + afterLine(before, after));
   }
 
   // ---------------------------------------------------------------- history
 
   static void history(Desk desk, String id) {
     MonthData d = desk.service.data();
-    int n = 0;
-    for (int i = 0; i < d.revisionCount(); i++) if (d.row(i).id.equals(id)) n++;
-    Expense[] rows = new Expense[n];
-    n = 0;
-    for (int i = 0; i < d.revisionCount(); i++) if (d.row(i).id.equals(id)) rows[n++] = d.row(i);
-    final int count = n;
-    final int latest = d.latest(id).revision;
-    String[] cols = {"Rev", "Date", "Amount", "Category", "Description", "Lunch slot"};
-    JTable t =
-        table(
-            new AbstractTableModel() {
-              public int getRowCount() {
-                return count;
-              }
+    int latest = d.latest(id).revision;
+    Sheet s = new Sheet(id + " history", "Every saved version, newest first. Only the current one counts in your totals.");
+    s.setName("history");
+    for (int i = d.revisionCount() - 1; i >= 0; i--) {
+      Expense e = d.row(i);
+      if (!e.id.equals(id)) continue;
+      Card c = new Card(e.revision == latest ? Theme.ICE : CARD, e.revision == latest ? Theme.ICE_LINE : RULE, 14, 16);
+      JPanel top = new JPanel(new BorderLayout(8, 0));
+      top.setOpaque(false);
+      top.add(label("Version " + e.revision, 13, Font.BOLD, MUTED), BorderLayout.WEST);
+      if (e.revision == latest) top.add(pill("Current", Tone.INFO), BorderLayout.EAST);
+      top.setAlignmentX(Component.LEFT_ALIGNMENT);
+      top.setMaximumSize(new Dimension(Integer.MAX_VALUE, top.getPreferredSize().height));
+      c.put(top);
+      c.gap(6);
+      c.put(label(rm(e.amount), 22, HEAVY, INK));
+      c.gap(2);
+      c.put(body(e.description));
+      c.gap(4);
+      c.put(
+          note(
+              date(e.date) + "  ·  " + pretty(e.category.name())
+                  + e.plannedLunchDate().map(x -> "  ·  planned lunch " + date(x)).orElse("")));
+      s.put(c);
+      s.gap(10);
+    }
+    Btn close = primary("Close", s::close);
+    s.actions(close);
+    s.showModal(desk);
+  }
 
-              public int getColumnCount() {
-                return cols.length;
-              }
+  static JComponent rule() {
+    JComponent r =
+        new JComponent() {
+          @Override
+          protected void paintComponent(Graphics g) {
+            g.setColor(RULE);
+            g.fillRect(0, 0, getWidth(), 1);
+          }
 
-              public String getColumnName(int c) {
-                return cols[c];
-              }
+          @Override
+          public Dimension getPreferredSize() {
+            return new Dimension(10, 1);
+          }
 
-              public Object getValueAt(int r, int c) {
-                Expense e = rows[count - 1 - r];
-                return switch (c) {
-                  case 0 -> e.revision + (e.revision == latest ? " (current)" : "");
-                  case 1 -> date(e.date);
-                  case 2 -> Money.digits(e.amount);
-                  case 3 -> pretty(e.category.name());
-                  case 4 -> e.description;
-                  default -> e.plannedLunchDate().map(Style::date).orElse("—");
-                };
-              }
-            });
-    t.getColumnModel().getColumn(2).setCellRenderer(new Right());
-    t.getColumnModel().getColumn(0).setPreferredWidth(90);
-    t.getColumnModel().getColumn(4).setPreferredWidth(170);
-    Col c = new Col();
-    c.put(label(id + " history", 20, Font.BOLD, INK));
-    c.gap(4);
-    c.put(note("Every saved revision, newest first. The current revision is the one counted in totals."));
-    c.gap(14);
-    c.put(tableBlock(t));
-    show(desk, id + " history", c, 640, null);
+          @Override
+          public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, 1);
+          }
+        };
+    r.setAlignmentX(Component.LEFT_ALIGNMENT);
+    r.setBorder(new EmptyBorder(0, 0, 0, 0));
+    return r;
   }
 }
